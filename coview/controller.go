@@ -299,6 +299,14 @@ func (c *Controller) icon(path string) string {
 // CopyText puts text on the clipboard (the room invite).
 func (c *Controller) CopyText(text string) { mygo.Clipboard.WriteText(text) }
 
+// SetTheme follows the page's 外观 choice (system, light or dark) in the window buttons, menus and dialogs.
+func (c *Controller) SetTheme(pref string) {
+	switch s := mygo.ThemeSource(pref); s {
+	case mygo.ThemeSystem, mygo.ThemeLight, mygo.ThemeDark:
+		mygo.Theme.SetSource(s)
+	}
+}
+
 // closeWarning says what closing CoView would end for others, or "" if nothing.
 func (c *Controller) closeWarning() string {
 	c.mu.Lock()

@@ -49,8 +49,9 @@ func main() {
 			return
 		}
 		// StateKey remembers where the window was; one key per data folder, so test instances keep their own
+		// No system title bar: the page's header is the title bar (52 px, as --top-h), with Windows' own buttons at its right
 		w := mygo.NewWindow(mygo.WindowOptions{Title: "CoView", URL: "/", Width: 1280, Height: 800, MinWidth: 420, MinHeight: 520,
-			StateKey: "main-" + filepath.Base(*dataDir)})
+			TitleBarStyle: mygo.TitleBarHidden, TitleBarHeight: 52, StateKey: "main-" + filepath.Base(*dataDir)})
 		ctrl.setMainWindow(w.NativeHandle(), func(msg string) {
 			if w.IsFocused() {
 				return

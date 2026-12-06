@@ -130,8 +130,9 @@
 
   /* Frame */
   .app { position: fixed; inset: var(--preview-h, 0px) 0 0 0; display: flex; flex-direction: column; background: var(--bg); overflow: hidden; }
-  .top { height: var(--top-h); flex: none; box-sizing: border-box; display: flex; align-items: center; gap: 12px; padding: 0 12px 0 16px;
-         border-bottom: 1px solid var(--line); background: var(--bg-1); position: relative; z-index: 21; }
+  /* The header is the window's title bar: it drags the window, double-click maximizes, Windows' buttons sit in the inset on the right */
+  .top { --app-region: drag; height: var(--top-h); flex: none; box-sizing: border-box; display: flex; align-items: center; gap: 12px;
+         padding: 0 calc(var(--mygo-titlebar-inset-right, 4px) + 8px) 0 16px; border-bottom: 1px solid var(--line); background: var(--bg-1); position: relative; z-index: 21; }
   .brand { display: flex; align-items: center; gap: 8px; font-weight: 650; font-size: 15px; letter-spacing: -.01em; }
   .brand svg { width: 22px; height: 22px; }
   .room-meta { display: flex; align-items: center; gap: 10px; min-width: 0; }
@@ -317,8 +318,9 @@
   .app:not(.inroom) .toast { top: calc(var(--top-h) + 16px); bottom: auto; right: auto; left: 50%; translate: -50% 0; width: min(480px, calc(100% - 32px)); }
   .app:not(.inroom) .toast:not(.show) { transform: translateY(-12px); }
 
-  /* 专注观看: just the picture and its controls */
-  .app.focus .top, .app.focus .side { display: none; }
+  /* 专注观看: just the picture and its controls, under the header, which is the window's title bar now */
+  .app.focus .side { display: none; }
+  .app.focus.settings-open #stage { visibility: hidden; } /* the drawer would cover the picture, so the picture steps aside */
   .app.focus .room { grid-template-columns: minmax(0, 1fr); }
   .app.focus .stage-col { padding: 0; gap: 0; }
   .app.focus .controls { border-radius: 0; border-width: 1px 0 0; }
@@ -333,6 +335,9 @@
     .app.settings-open #stage { visibility: hidden; } /* the drawer covers the picture here, so the picture steps aside */
   }
   @media (max-width: 720px) { .lobby-grid { grid-template-columns: minmax(0, 1fr); } }
+  /* A narrow header shares its width with Windows' buttons: its buttons go icon-only, then the live pill goes (the control bar names the sharer) */
+  @media (max-width: 860px) { .top .btn { width: 32px; padding: 0; justify-content: center; } .top .btn > span { display: none; } }
+  @media (max-width: 600px) { .live-pill { display: none; } }
   @media (prefers-reduced-motion: reduce) {
     .drawer, .app.settings-open .drawer { transition: none; }
     .toast, .toast:not(.show) { transform: none; transition: opacity 200ms ease; }
@@ -393,7 +398,7 @@
     </div>
     <span class="live-pill hidden" id="livePill"><span class="live-dot"></span><span id="liveText"></span></span>
     <span class="spacer"></span>
-    <button class="btn ghost" id="settingsBtn" aria-expanded="false" aria-controls="settings"><svg class="i"><use href="#i-sliders"/></svg>设置</button>
+    <button class="btn ghost" id="settingsBtn" aria-label="设置" aria-expanded="false" aria-controls="settings"><svg class="i"><use href="#i-sliders"/></svg><span>设置</span></button>
     <button class="btn ghost hidden" id="leaveBtn"><svg class="i"><use href="#i-leave"/></svg><span>离开房间</span></button>
   </header>
 
@@ -741,8 +746,10 @@ function setSettings(on) {
 function setTheme(p) {
   localStorage.setItem('coview-theme', p);
   applyTheme();
+  mygo.call('CoView.SetTheme', p).catch(() => {});
   for (const r of document.querySelectorAll('[name=theme]')) r.checked = r.value === p;
 }
+mygo.call('CoView.SetTheme', themePref()).catch(() => {}); // the window buttons follow the page
 for (const r of document.querySelectorAll('[name=theme]')) {
   r.checked = r.value === themePref();
   r.onchange = () => setTheme(r.value);
@@ -861,6 +868,7 @@ async function refresh() {
   $('memberCount').textContent = members.length + ' 人';
   $('memberCount2').textContent = members.length;
   $('leaveBtn').lastChild.textContent = v.isOwner ? '关闭房间' : '离开房间';
+  $('leaveBtn').setAttribute('aria-label', $('leaveBtn').lastChild.textContent);
   show('ownerInfo', v.isOwner);
   if (v.isOwner) {
     const code = v.passcode || '';
