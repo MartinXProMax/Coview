@@ -461,7 +461,7 @@ func (c *Controller) reconcile() (announceReady bool) {
 		if v.marked.Load() {
 			c.viewerTry = 0 // it had been watching, so this is a fresh drop
 		}
-		c.viewerNote = v.why()
+		c.viewerNote = explainViewer(v.why())
 		if c.viewerTry < len(viewerRetry) && time.Since(v.ended) >= viewerRetry[c.viewerTry] {
 			c.viewerTry++
 			c.startViewer(sh)
@@ -491,7 +491,11 @@ func (c *Controller) post(base, path string, in roomRequest, out any) error {
 	body, _ := json.Marshal(in)
 	resp, err := c.httpClient.Post(base+path, "application/json", bytes.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("连不上房间: %w", err)
+		host := strings.TrimPrefix(base, "http://")
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		return errors.New(explainDial(host, err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

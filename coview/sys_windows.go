@@ -30,6 +30,9 @@ var (
 	procAssignProcessToJob    = kernel32.NewProc("AssignProcessToJobObject")
 )
 
+// Socket errors explainDial tells apart: WSAECONNREFUSED, WSAENETUNREACH, WSAEHOSTUNREACH.
+var errRefused, errNetUnreach, errHostUnreach error = syscall.Errno(10061), syscall.Errno(10051), syscall.Errno(10065)
+
 func windowExists(hwnd int64) bool {
 	r, _, _ := procIsWindow.Call(uintptr(hwnd))
 	return r != 0

@@ -2,7 +2,13 @@
 
 package main
 
-import "os/exec"
+import (
+	"os/exec"
+	"syscall"
+)
+
+// Socket errors explainDial tells apart.
+var errRefused, errNetUnreach, errHostUnreach error = syscall.ECONNREFUSED, syscall.ENETUNREACH, syscall.EHOSTUNREACH
 
 // CoView only ships for Windows; these stubs let the room logic build and test elsewhere.
 func hideConsole(*exec.Cmd)              {}
