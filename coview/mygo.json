@@ -1,0 +1,12 @@
+{
+  "name": "CoView",
+  "slug": "coview",
+  "identifier": "com.coview.app",
+  "version": "0.1.0",
+  "copyright": "© 2026 CoView",
+  "icon": "../dist/icon.png",
+  "out": "../dist/installer",
+  "resources": ["../dist/CoView/host", "../dist/CoView/viewer", "../dist/licenses"],
+  "i18n": { "dir": "locales", "source": "zh-Hans" },
+  "windows": { "installerInclude": "installer.nsh" }
+}

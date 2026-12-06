@@ -1,0 +1,45 @@
+# Make the CoView installer: dist\installer\windows-amd64\coview-setup-<version>-amd64.exe
+#   powershell -ExecutionPolicy Bypass -File D:\PersonalD\VibeCoding\Coview\scripts\windows\build-installer.ps1
+# Run build-sunshine.ps1 and build-moonlight.ps1 first. Needs Go (setup-toolchain.ps1). The first run
+# downloads MyGo's build tool and NSIS, which makes the installer. Settings: coview\mygo.json, coview\installer.nsh.
+
+$ErrorActionPreference = 'Stop'
+$Root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
+$App = Join-Path $Root 'coview'
+$Licenses = Join-Path $Root 'dist\licenses'
+
+Write-Host '[1/3] Stage Sunshine and Moonlight in dist\CoView'
+& (Join-Path $PSScriptRoot 'package.ps1') -NoZip
+
+Write-Host '[2/3] Icon and license notices'
+Push-Location $App
+try {
+    go run ./winres (Join-Path $Root 'dist\icon.png')  # also rewrites rsrc_windows_amd64.syso, unchanged
+    if ($LASTEXITCODE -ne 0) { throw 'drawing the icon failed' }
+    $MyGo = go list -m -f '{{.Dir}}|{{.Version}}' github.com/egoist/mygo
+    if ($LASTEXITCODE -ne 0) { throw 'go list failed' }
+    $MyGoDir, $MyGoVersion = $MyGo -split '\|'
+} finally { Pop-Location }
+if (Test-Path $Licenses) { Remove-Item -Recurse -Force $Licenses }
+New-Item -ItemType Directory -Force -Path $Licenses | Out-Null
+Copy-Item "$PSScriptRoot\installer-notice.txt" "$Licenses\README.txt"
+Copy-Item "$Root\Sunshine\LICENSE" "$Licenses\Sunshine-LICENSE.txt"
+Copy-Item "$Root\moonlight-qt\LICENSE" "$Licenses\Moonlight-LICENSE.txt"
+Copy-Item "$MyGoDir\LICENSE" "$Licenses\MyGo-LICENSE.txt"
+
+Write-Host "[3/3] mygo build ${MyGoVersion}: compile CoView.exe and make the installer"
+# The app's own .syso (the icon for plain go builds) would replace all of MyGo's resources, the version
+# information included, which the installed app reads its name, version and identifier from. MyGo draws
+# the icon from dist\icon.png instead.
+$Syso = Join-Path $App 'rsrc_windows_amd64.syso'
+Move-Item $Syso "$Syso.off" -Force
+Push-Location $App
+try {
+    go run "github.com/egoist/mygo/cmd/mygo@$MyGoVersion" build -platform windows/amd64
+    if ($LASTEXITCODE -ne 0) { throw 'mygo build failed' }
+} finally {
+    Pop-Location
+    Move-Item "$Syso.off" $Syso -Force
+}
+$Setup = Get-ChildItem (Join-Path $Root 'dist\installer\windows-amd64\coview-setup-*.exe') | Sort-Object LastWriteTime | Select-Object -Last 1
+Write-Host "Done: $($Setup.FullName) ($('{0:N0} MB' -f ($Setup.Length / 1MB)))" -ForegroundColor Green

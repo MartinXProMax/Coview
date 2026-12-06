@@ -1,6 +1,8 @@
 # Make the portable CoView folder and a zip to send to a friend. Output: dist\CoView\ and dist\CoView-<time>.zip
 #   powershell -ExecutionPolicy Bypass -File D:\PersonalD\VibeCoding\Coview\scripts\windows\package.ps1
 # Run build-sunshine.ps1 and build-moonlight.ps1 first; CoView.exe comes from coview\CoView.exe.
+# -NoZip only fills dist\CoView, which build-installer.ps1 takes Sunshine and Moonlight from.
+param([switch]$NoZip)
 
 $ErrorActionPreference = 'Stop'
 $Root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
@@ -38,6 +40,7 @@ Write-Host '[3/4] Viewer: copy the Moonlight folder'
 Copy-Item "$Viewer\*" "$Out\viewer" -Recurse
 Remove-Item "$Out\viewer\*.ini", "$Out\viewer\*.log" -ErrorAction SilentlyContinue  # settings/logs from local runs
 
+if ($NoZip) { return }
 Write-Host '[4/4] Zip (takes a minute)'
 Compress-Archive -Path $Out -DestinationPath $Zip -CompressionLevel Optimal
 

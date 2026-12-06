@@ -1,0 +1,9 @@
+﻿CoView 用到的开源软件
+
+CoView 基于下面两个开源项目修改而成，它们都以 GNU 通用公共许可证第 3 版（GPL-3.0）发布，许可全文在本文件夹里：
+- host 文件夹里的共享端改自 Sunshine：https://github.com/LizardByte/Sunshine （Sunshine-LICENSE.txt）
+- viewer 文件夹里的观看端改自 Moonlight：https://github.com/moonlight-stream/moonlight-qt （Moonlight-LICENSE.txt）
+
+CoView 的界面框架是 MyGo：https://github.com/egoist/mygo ，以 MIT 许可发布（MyGo-LICENSE.txt）。
+
+按 GPL-3.0 的要求，修改后的共享端和观看端的完整源代码可以向给你安装包的人索取。

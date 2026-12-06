@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 
 	"github.com/egoist/mygo"
+
+	_ "coview/locales" // the app is in Chinese: MyGo's own dialogs, menus and installer too (mygo.json, i18n)
 )
 
 //go:generate go run ./winres
