@@ -22,6 +22,12 @@ var (
 	procIsIconic              = user32.NewProc("IsIconic")
 	procSetWindowTextW        = user32.NewProc("SetWindowTextW")
 	procSetWindowPos          = user32.NewProc("SetWindowPos")
+	procGetClassNameW         = user32.NewProc("GetClassNameW")
+	procSetParent             = user32.NewProc("SetParent")
+	procSetWindowLongPtrW     = user32.NewProc("SetWindowLongPtrW")
+	procEnableWindow          = user32.NewProc("EnableWindow")
+	procGetWindowRect         = user32.NewProc("GetWindowRect")
+	procPostMessageW          = user32.NewProc("PostMessageW")
 	procDwmGetWindowAttribute = syscall.NewLazyDLL("dwmapi.dll").NewProc("DwmGetWindowAttribute")
 	kernel32                  = syscall.NewLazyDLL("kernel32.dll")
 	procQueryFullImageName    = kernel32.NewProc("QueryFullProcessImageNameW")
@@ -38,22 +44,83 @@ func windowExists(hwnd int64) bool {
 	return r != 0
 }
 
-// styleViewer titles the viewer's window and keeps it above other windows, or not.
-// It reports whether the window was there.
-func styleViewer(pid int, title string, onTop bool) (found bool) {
+// viewerWindow finds the stream window of Moonlight process pid (SDL's window class, hidden
+// or not), or 0 while there is none. Once placeViewer has put it inside CoView it is no longer
+// top-level, so look for it only once.
+func viewerWindow(pid int) uintptr {
+	enumMu.Lock()
+	defer enumMu.Unlock()
+	findPID, findOut = uint32(pid), 0
+	procEnumWindows.Call(findCB, 0)
+	return findOut
+}
+
+func findSDLWindow(hwnd, _ uintptr) uintptr {
+	var pid uint32
+	procGetWindowThreadPID.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	if pid != findPID {
+		return 1
+	}
+	var buf [16]uint16
+	n, _, _ := procGetClassNameW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if syscall.UTF16ToString(buf[:n]) != "SDL_app" {
+		return 1 // Moonlight's Qt windows
+	}
+	findOut = hwnd
+	return 0
+}
+
+// placeViewer puts the viewer's stream window inside parent at r (x, y, width, height in
+// physical pixels of parent's client area). With parent 0 it makes it a window of its own again,
+// titled and kept above other windows or not. Moonlight only rescales the picture when its window
+// changes size, so this never interrupts the stream.
+func placeViewer(hwnd, parent uintptr, r [4]int32, title string, onTop bool) {
+	const (
+		gwlStyle           = ^uintptr(15) // GWL_STYLE = -16
+		wsChild            = 0x40000000
+		wsPopup            = 0x80000000
+		wsClipSiblings     = 0x04000000
+		wsOverlappedWindow = 0x00CF0000
+		swpNoSize          = 0x1
+		swpNoMove          = 0x2
+		swpNoActivate      = 0x10
+		swpFrameChanged    = 0x20
+		swpShowWindow      = 0x40
+	)
+	style, _, _ := procGetWindowLongPtrW.Call(hwnd, gwlStyle)
+	if parent != 0 {
+		if style&wsChild == 0 {
+			// The style first, then the parent, as SetParent's documentation asks
+			procSetWindowLongPtrW.Call(hwnd, gwlStyle, style&^(wsPopup|wsOverlappedWindow)|wsChild|wsClipSiblings)
+			procSetParent.Call(hwnd, parent)
+			// Clicks and keys stay with CoView's page (Esc leaves full screen); a viewer ignores input anyway
+			procEnableWindow.Call(hwnd, 0)
+		}
+		procSetWindowPos.Call(hwnd, 0, uintptr(r[0]), uintptr(r[1]), uintptr(r[2]), uintptr(r[3]), // HWND_TOP: above the page
+			swpNoActivate|swpFrameChanged|swpShowWindow)
+		return
+	}
+	if style&wsChild != 0 {
+		var wr [4]int32 // where it is on screen now, so it pops out in place
+		procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&wr)))
+		procSetParent.Call(hwnd, 0)
+		procSetWindowLongPtrW.Call(hwnd, gwlStyle, style&^wsChild|wsOverlappedWindow)
+		procEnableWindow.Call(hwnd, 1)
+		procSetWindowPos.Call(hwnd, 0, uintptr(wr[0]), uintptr(wr[1]), uintptr(wr[2]-wr[0]), uintptr(wr[3]-wr[1]),
+			swpNoActivate|swpFrameChanged|swpShowWindow)
+	}
+	text, _ := syscall.UTF16PtrFromString(title)
+	procSetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(text)))
 	after := ^uintptr(1) // HWND_NOTOPMOST (-2)
 	if onTop {
 		after = ^uintptr(0) // HWND_TOPMOST (-1)
 	}
-	text, _ := syscall.UTF16PtrFromString(title)
-	for _, w := range listWindows() {
-		if int(w.pid) == pid {
-			procSetWindowTextW.Call(uintptr(w.HWND), uintptr(unsafe.Pointer(text)))
-			procSetWindowPos.Call(uintptr(w.HWND), after, 0, 0, 0, 0, 0x1|0x2|0x10) // SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
-			found = true
-		}
-	}
-	return found
+	procSetWindowPos.Call(hwnd, after, 0, 0, 0, 0, swpNoSize|swpNoMove|swpNoActivate)
+}
+
+// closeWindow asks a window to close, as its close button does.
+func closeWindow(hwnd uintptr) {
+	procPostMessageW.Call(hwnd, 0x0010, 0, 0) // WM_CLOSE
 }
 
 func windowMinimized(hwnd int64) bool {
@@ -96,6 +163,9 @@ var (
 	enumMu  sync.Mutex
 	enumOut []Window
 	enumCB  = syscall.NewCallback(enumWindow)
+	findPID uint32
+	findOut uintptr
+	findCB  = syscall.NewCallback(findSDLWindow)
 	selfPID = uint32(os.Getpid())
 )
 

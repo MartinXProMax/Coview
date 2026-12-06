@@ -24,11 +24,12 @@ type Playback struct {
 	Overlay     bool   `json:"overlay"`    // Moonlight's performance overlay in the viewer window
 	MuteOnBlur  bool   `json:"muteOnBlur"` // mute while the viewer window is not in front
 	KeepAwake   bool   `json:"keepAwake"`  // keep the display on while watching
+	Embed       bool   `json:"embed"`      // play inside CoView's window rather than in a window of its own
 }
 
-// defaultPlayback matches Moonlight's own defaults, except that the viewer opens in a window.
+// defaultPlayback matches Moonlight's own defaults, except that the picture plays inside CoView.
 var defaultPlayback = Playback{Resolution: "1080", FPS: 60, DisplayMode: "windowed", Codec: "auto",
-	Decoder: "auto", VSync: true, KeepAwake: true}
+	Decoder: "auto", VSync: true, KeepAwake: true, Embed: true}
 
 func (p Playback) valid() bool {
 	return slices.Contains([]string{"720", "1080", "1440", "4K"}, p.Resolution) &&
@@ -47,10 +48,15 @@ func (p Playback) args() []string {
 		}
 		return "--no-" + name
 	}
-	a := []string{"--" + p.Resolution, "--fps", strconv.Itoa(p.FPS), "--display-mode", p.DisplayMode,
+	mode, mute := p.DisplayMode, p.MuteOnBlur
+	if p.Embed {
+		// Inside CoView's window, CoView does full screen, and Moonlight's window never has focus
+		mode, mute = "windowed", false
+	}
+	a := []string{"--" + p.Resolution, "--fps", strconv.Itoa(p.FPS), "--display-mode", mode,
 		"--video-codec", p.Codec, "--video-decoder", p.Decoder,
 		toggle("vsync", p.VSync), toggle("frame-pacing", p.FramePacing), toggle("performance-overlay", p.Overlay),
-		toggle("mute-on-focus-loss", p.MuteOnBlur), toggle("keep-awake", p.KeepAwake)}
+		toggle("mute-on-focus-loss", mute), toggle("keep-awake", p.KeepAwake)}
 	if p.BitrateMbps > 0 {
 		a = append(a, "--bitrate", strconv.Itoa(p.BitrateMbps*1000))
 	}

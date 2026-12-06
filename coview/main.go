@@ -46,7 +46,9 @@ func main() {
 			}()
 			return
 		}
-		mygo.NewWindow(mygo.WindowOptions{Title: "CoView", URL: "/", Width: 560, Height: 720, MinWidth: 420, MinHeight: 520})
+		w := mygo.NewWindow(mygo.WindowOptions{Title: "CoView", URL: "/", Width: 880, Height: 760, MinWidth: 420, MinHeight: 520})
+		ctrl.setMainWindow(w.NativeHandle())
+		w.OnClose(func(*mygo.CloseEvent) { ctrl.endViewer() })
 	})
 	err = mygo.App.Run()
 	ctrl.LeaveRoom() // never leave Sunshine or Moonlight running behind us

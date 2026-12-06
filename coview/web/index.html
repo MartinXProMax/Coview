@@ -27,6 +27,10 @@
              border: 2px solid #8886; border-top-color: #2f6fed; border-radius: 50%; animation: spin .8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
   summary { cursor: pointer; font-size: 15px; font-weight: bold; }
+  /* Moonlight's window sits over this box, inside CoView's window */
+  #stage { aspect-ratio: 16 / 9; width: 100%; max-height: 70vh; background: #000; color: #888;
+           display: flex; align-items: center; justify-content: center; }
+  #stage:fullscreen { max-height: none; width: 100vw; height: 100vh; margin: 0; }
   .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
 </style>
 </head>
@@ -60,6 +64,12 @@
 </div>
 
 <div id="inroom" class="hidden">
+  <section id="stageBox" class="hidden">
+    <div id="stage">正在打开画面…</div>
+    <button onclick="$('stage').requestFullscreen()">全屏（按 Esc 退出）</button>
+    <button onclick="act(() => mygo.call('CoView.SetEmbed', false))">弹出为独立窗口</button>
+    <button onclick="act(() => mygo.call('CoView.CloseViewer'))">关闭画面</button>
+  </section>
   <section>
     <h2 id="roomTitle"></h2>
     <div id="ownerInfo" class="hidden">
@@ -80,10 +90,11 @@
     <button class="hidden" id="stopBtn" onclick="act(() => mygo.call('CoView.StopShare'))">停止共享</button>
     <button class="hidden" id="reopenBtn" onclick="act(() => mygo.call('CoView.ReopenViewer'))">重新打开观看窗口</button>
     <div id="viewerControls" class="hidden">
+      <button class="hidden" id="embedBtn" onclick="act(() => mygo.call('CoView.SetEmbed', true))">放回主界面</button>
       <label>观看音量 <span id="volumeText"></span>
         <input type="range" id="volume" min="0" max="100" oninput="$('volumeText').textContent = this.value" onchange="act(() => mygo.call('CoView.SetVolume', +this.value))">
       </label>
-      <label><input type="checkbox" id="onTop" onchange="act(() => mygo.call('CoView.SetOnTop', this.checked))"> 观看窗口保持在最上层</label>
+      <label id="onTopLabel"><input type="checkbox" id="onTop" onchange="act(() => mygo.call('CoView.SetOnTop', this.checked))"> 观看窗口保持在最上层</label>
     </div>
   </section>
 
@@ -112,7 +123,7 @@
         <select id="pb-fps"><option value="30">30</option><option value="60">60</option><option value="120">120（共享者的屏幕要有 120Hz）</option></select></label>
       <label>码率
         <select id="pb-bitrateMbps"><option value="0">自动（按分辨率和帧率）</option><option value="5">5 Mbps</option><option value="10">10 Mbps</option><option value="20">20 Mbps</option><option value="40">40 Mbps</option><option value="80">80 Mbps</option></select></label>
-      <label>显示方式
+      <label>显示方式（独立窗口时）
         <select id="pb-displayMode"><option value="windowed">窗口</option><option value="borderless">无边框全屏</option><option value="fullscreen">独占全屏</option></select></label>
       <label>视频编码
         <select id="pb-codec"><option value="auto">自动</option><option value="H.264">H.264（兼容性最好）</option><option value="HEVC">HEVC</option><option value="AV1">AV1（需要较新的显卡）</option></select></label>
@@ -122,7 +133,7 @@
     <label><input type="checkbox" id="pb-vsync"> 垂直同步（防止画面撕裂，延迟略高）</label>
     <label><input type="checkbox" id="pb-framePacing"> 帧平滑（画面更顺，延迟略高）</label>
     <label><input type="checkbox" id="pb-overlay"> 在观看窗口里显示性能信息</label>
-    <label><input type="checkbox" id="pb-muteOnBlur"> 观看窗口不在最前面时静音</label>
+    <label><input type="checkbox" id="pb-muteOnBlur"> 观看窗口不在最前面时静音（独立窗口时）</label>
     <label><input type="checkbox" id="pb-keepAwake"> 观看时不让屏幕休眠</label>
   </details>
 </section>
@@ -193,6 +204,24 @@ for (const k of pbFields) {
   }))));
 }
 
+// The stage is where Moonlight's window goes; CoView moves it there whenever the box moves
+let lastStage = '';
+function reportStage() {
+  const el = $('stage');
+  let r = [0, 0, 0, 0];
+  if (!$('stageBox').classList.contains('hidden') && !$('inroom').classList.contains('hidden')) {
+    const b = el.getBoundingClientRect(), k = devicePixelRatio;
+    r = [b.left, b.top, b.width, b.height].map((x) => Math.round(x * k));
+  }
+  if (r.join() !== lastStage) {
+    lastStage = r.join();
+    mygo.call('CoView.SetStage', ...r).catch(() => {});
+  }
+}
+addEventListener('resize', reportStage);
+addEventListener('scroll', reportStage, true);
+new ResizeObserver(reportStage).observe($('stage'));
+
 let wasInRoom = false;
 async function refresh() {
   let v;
@@ -205,6 +234,7 @@ async function refresh() {
   show('inroom', v.inRoom);
   if (!v.inRoom) {
     if (v.status) $('error').textContent = v.status;
+    reportStage();
     return;
   }
   const room = v.room;
@@ -248,6 +278,12 @@ async function refresh() {
   $('stopBtn').textContent = mine ? '停止共享' : '强制停止';
   show('reopenBtn', share && !mine && share.ready && v.viewer !== 'watching');
   show('viewerControls', share && !mine);
+  const playing = share && !mine && share.ready && v.viewer !== '';
+  show('stageBox', playing && v.playback.embed);
+  show('embedBtn', playing && !v.playback.embed);
+  show('onTopLabel', !v.playback.embed);
+  // Moonlight's window covers this text once CoView has moved it here
+  $('stage').textContent = v.viewer === 'watching' && !v.viewerFound ? '画面开在了单独的窗口里，没能放进这里' : '正在打开画面…';
   if (document.activeElement !== $('volume')) { $('volume').value = v.volume; $('volumeText').textContent = v.volume; }
   $('onTop').checked = v.onTop;
   if (pickFor === 'CoView.SwitchShare' ? !sharingNow : !canShare) show('picker', false);
@@ -264,6 +300,7 @@ async function refresh() {
     }
     return li;
   }));
+  reportStage();
 }
 
 refresh();

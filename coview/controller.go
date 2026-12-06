@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,6 +44,7 @@ type View struct {
 	Viewer      string     `json:"viewer"`      // "", "connecting" or "watching"
 	ViewerNote  string     `json:"viewerNote"`  // why the viewer quit with an error, until it is reopened
 	ViewerStats string     `json:"viewerStats"` // how the stream is doing, while watching
+	ViewerFound bool       `json:"viewerFound"` // CoView has the viewer's window, so it can play inside the page
 	Volume      int        `json:"volume"`      // viewer volume, 0-100
 	OnTop       bool       `json:"onTop"`       // keep the viewer window above other windows
 	Playback    Playback   `json:"playback"`
@@ -75,8 +77,11 @@ type Controller struct {
 	viewerSeq    int // share the viewer was started for
 	volume       int // 0-100, also in viewer\volume where Moonlight reads it
 	onTop        bool
-	playback     Playback  // stream settings for the next viewer; also in playback.json
-	styled       string    // title and on-top state last applied to the viewer window
+	playback     Playback // stream settings for the next viewer; also in playback.json
+	viewerTitle  string   // names the viewer window after what it shows, when it is a window of its own
+	mainHWND     uintptr  // CoView's own window, which the viewer plays inside (Playback.Embed)
+	stage        [4]int32 // where on the page it plays: x, y, width, height in physical pixels; 0 = not laid out
+	place        chan struct{}
 	firewallOnce sync.Once // asked Windows to let other PCs in, see openFirewall
 	hostname     string
 	httpClient   http.Client
@@ -87,6 +92,8 @@ func NewController(dataDir string, id Identity) *Controller {
 	c.hostname, _ = os.Hostname()
 	c.volume = readVolume(dataDir)
 	c.playback = readPlayback(dataDir)
+	c.place = make(chan struct{}, 1)
+	go c.placer()
 	go func() {
 		for range time.Tick(pollInterval) {
 			c.tick()
@@ -106,7 +113,7 @@ func (c *Controller) State() View {
 	}
 	switch {
 	case c.viewer.running() && c.viewer.marked.Load():
-		v.Viewer, v.ViewerStats = "watching", c.viewer.liveStats()
+		v.Viewer, v.ViewerStats, v.ViewerFound = "watching", c.viewer.liveStats(), c.viewer.window.Load() != 0
 	case c.viewer.running():
 		v.Viewer = "connecting"
 	case c.viewer.failed():
@@ -323,6 +330,96 @@ func (c *Controller) startViewer(sh *Share) {
 			c.status = err.Error()
 		}
 		c.viewer = v
+		if v != nil {
+			go c.findViewerWindow(v)
+		}
+	}
+}
+
+// findViewerWindow notes v's stream window as soon as Moonlight opens it, so that it moves into
+// the page before it is seen as a window of its own for long.
+func (c *Controller) findViewerWindow(v *proc) {
+	for v.running() {
+		if h := viewerWindow(v.cmd.Process.Pid); h != 0 {
+			v.window.Store(h)
+			c.kick()
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// kick asks placer to look again. It never blocks.
+func (c *Controller) kick() {
+	select {
+	case c.place <- struct{}{}:
+	default:
+	}
+}
+
+// placer keeps the viewer window where it belongs: inside CoView's window over the page's stage,
+// or a window of its own. It runs alone and off c.mu, as moving another process's window waits
+// for that process.
+func (c *Controller) placer() {
+	var done string
+	for range c.place {
+		c.mu.Lock()
+		var hwnd uintptr
+		if c.viewer != nil {
+			hwnd = c.viewer.window.Load()
+		}
+		parent, stage, title, onTop := c.mainHWND, c.stage, c.viewerTitle, c.onTop
+		if !c.playback.Embed {
+			parent, stage = 0, [4]int32{}
+		} else {
+			title, onTop = "", false
+		}
+		c.mu.Unlock()
+		if hwnd == 0 || parent != 0 && stage[2] <= 0 {
+			continue // no window yet, or the page has not laid out the stage yet
+		}
+		if key := fmt.Sprint(hwnd, parent, stage, title, onTop); key != done {
+			placeViewer(hwnd, parent, stage, title, onTop)
+			done = key
+		}
+	}
+}
+
+// setMainWindow tells the controller which window the viewer plays inside.
+func (c *Controller) setMainWindow(hwnd uintptr) {
+	c.mu.Lock()
+	c.mainHWND = hwnd
+	c.mu.Unlock()
+	c.kick()
+}
+
+// endViewer closes the viewer before CoView's window goes, as the viewer may be inside it.
+func (c *Controller) endViewer() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.viewer.kill()
+}
+
+// SetStage tells where the page shows the picture: x, y, width and height in physical pixels of
+// the window's client area; all 0 when it shows none.
+func (c *Controller) SetStage(x, y, width, height int32) {
+	c.mu.Lock()
+	c.stage = [4]int32{x, y, width, height}
+	c.mu.Unlock()
+	c.kick()
+}
+
+// CloseViewer stops watching, as the viewer window's own close button does; the page then
+// offers to reopen it.
+func (c *Controller) CloseViewer() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if v := c.viewer; v.running() {
+		if h := v.window.Load(); h != 0 {
+			closeWindow(h)
+		} else {
+			v.kill() // still connecting, no window to close yet
+		}
 	}
 }
 
@@ -339,19 +436,39 @@ func (c *Controller) SetOnTop(on bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.onTop = on
+	c.kick()
 }
 
-// SetPlayback saves the viewer's stream settings; a viewer that is open reopens with them.
+// SetPlayback saves the viewer's stream settings (the settings form, so not Embed).
 func (c *Controller) SetPlayback(p Playback) error {
+	c.mu.Lock()
+	p.Embed = c.playback.Embed
+	c.mu.Unlock()
+	return c.savePlayback(p)
+}
+
+// SetEmbed plays the picture inside CoView's window, or in a window of its own.
+func (c *Controller) SetEmbed(on bool) error {
+	c.mu.Lock()
+	p := c.playback
+	c.mu.Unlock()
+	p.Embed = on
+	return c.savePlayback(p)
+}
+
+// savePlayback saves p and applies it. An open viewer reopens if Moonlight needs other options;
+// moving it in or out of CoView's window needs none, unless it uses its own full screen or mute.
+func (c *Controller) savePlayback(p Playback) error {
 	if err := writePlayback(c.dataDir, p); err != nil {
 		return err
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.playback = p
-	if c.viewer.running() {
+	if c.viewer.running() && !slices.Equal(p.args(), c.playback.args()) {
 		c.viewerSeq = 0
 	}
+	c.playback = p
+	c.mu.Unlock()
+	c.kick()
 	return nil
 }
 
@@ -442,29 +559,15 @@ func (c *Controller) reconcile() (announceReady bool) {
 	if sh.Seq != c.viewerSeq {
 		c.viewerSeq = sh.Seq // set even on failure, so a broken viewer is not relaunched every second
 		c.startViewer(sh)
-	} else if v := c.viewer; v.running() && v.marked.Load() {
-		// Name the window after what it shows, and keep it on top if asked
-		who := "?"
-		for _, m := range c.state.Members {
-			if m.ID == sh.MemberID {
-				who = m.Name
-			}
-		}
-		title := "CoView · 正在看 " + who + " 的共享：" + sh.Title
-		if key := fmt.Sprint(v.cmd.Process.Pid, title, c.onTop); key != c.styled {
-			c.styled = key
-			// Off the lock: setting another process's window title waits for that process
-			go func(pid int, onTop bool) {
-				if !styleViewer(pid, title, onTop) {
-					c.mu.Lock()
-					if c.styled == key {
-						c.styled = "" // window not up yet: try again on the next poll
-					}
-					c.mu.Unlock()
-				}
-			}(v.cmd.Process.Pid, c.onTop)
+	}
+	who := "?"
+	for _, m := range c.state.Members {
+		if m.ID == sh.MemberID {
+			who = m.Name
 		}
 	}
+	c.viewerTitle = "CoView · 正在看 " + who + " 的共享：" + sh.Title
+	c.kick()
 	return false
 }
 

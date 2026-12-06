@@ -162,8 +162,9 @@ type proc struct {
 	done    chan struct{}
 	marked  atomic.Bool // the child logged its marker line (Moonlight: the stream is up)
 	marker  []byte
-	lastErr atomic.Value // string: the child's last "COVIEW: error" line, why it gave up
-	stats   atomic.Value // stats: the viewer's latest "COVIEW: stats" line
+	lastErr atomic.Value   // string: the child's last "COVIEW: error" line, why it gave up
+	stats   atomic.Value   // stats: the viewer's latest "COVIEW: stats" line
+	window  atomic.Uintptr // the viewer's stream window, once found
 	logFile *os.File
 }
 
