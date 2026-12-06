@@ -187,9 +187,8 @@ async function refresh() {
   }
   else if (!share.ready) line = who + ' 正在启动共享…';
   else if (v.viewer === 'connecting') line = '正在打开 ' + who + ' 的共享：' + share.title;
-  else if (v.viewer === 'reconnecting') line = '连接断开，正在重新连接 ' + who + ' 的共享（第 ' + v.viewerTry + ' 次）';
   else if (v.viewer === 'watching') { line = '正在观看 ' + who + ' 的共享：' + share.title; busy = false; }
-  else { line = who + ' 正在共享：' + share.title + (v.viewerNote ? '（多次重连失败，已停止）' : '（观看窗口已关闭）'); busy = false; }
+  else { line = who + ' 正在共享：' + share.title + (v.viewerNote ? '（观看窗口出错退出了）' : '（观看窗口已关闭）'); busy = false; }
   $('shareLine').textContent = line;
   show('spinner', busy);
   $('statusLine').textContent = v.status || v.shareNote || (v.viewerStats ? '画面：' + v.viewerStats : '') ||

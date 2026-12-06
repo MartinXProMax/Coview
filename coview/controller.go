@@ -40,9 +40,8 @@ type View struct {
 	Room        *RoomState `json:"room"`
 	Sharing     bool       `json:"sharing"`     // this CoView is the sharer
 	ShareNote   string     `json:"shareNote"`   // sharer only: a problem with the shared window
-	Viewer      string     `json:"viewer"`      // "", "connecting", "reconnecting" or "watching"
-	ViewerTry   int        `json:"viewerTry"`   // reconnect attempt, from 1, while reconnecting
-	ViewerNote  string     `json:"viewerNote"`  // why the viewer dropped, until it is watching again
+	Viewer      string     `json:"viewer"`      // "", "connecting" or "watching"
+	ViewerNote  string     `json:"viewerNote"`  // why the viewer quit with an error, until it is reopened
 	ViewerStats string     `json:"viewerStats"` // how the stream is doing, while watching
 	Volume      int        `json:"volume"`      // viewer volume, 0-100
 	OnTop       bool       `json:"onTop"`       // keep the viewer window above other windows
@@ -72,10 +71,8 @@ type Controller struct {
 	shareHWND    int64  // window our host captures
 	trusted      string // member certs last written to Sunshine's state file
 	viewer       *proc
-	viewerSeq    int    // share the viewer was started for
-	viewerTry    int    // reconnects since the viewer last reached "watching"
-	viewerNote   string // why it last dropped
-	volume       int    // 0-100, also in viewer\volume where Moonlight reads it
+	viewerSeq    int // share the viewer was started for
+	volume       int // 0-100, also in viewer\volume where Moonlight reads it
 	onTop        bool
 	styled       string    // title and on-top state last applied to the viewer window
 	firewallOnce sync.Once // asked Windows to let other PCs in, see openFirewall
@@ -107,12 +104,10 @@ func (c *Controller) State() View {
 	switch {
 	case c.viewer.running() && c.viewer.marked.Load():
 		v.Viewer, v.ViewerStats = "watching", c.viewer.liveStats()
-	case c.viewer.running() && c.viewerTry > 0, c.viewer.failed() && c.viewerTry < len(viewerRetry):
-		v.Viewer, v.ViewerTry, v.ViewerNote = "reconnecting", max(c.viewerTry, 1), c.viewerNote
 	case c.viewer.running():
 		v.Viewer = "connecting"
 	case c.viewer.failed():
-		v.ViewerNote = c.viewerNote
+		v.ViewerNote = explainViewer(c.viewer.why())
 	}
 	if c.room != nil {
 		v.Passcode = c.room.Passcode()
@@ -310,9 +305,6 @@ func (c *Controller) SetAllowAll(v bool) {
 	}
 }
 
-// viewerRetry is how long to wait before each reconnect of a viewer that dropped; then it gives up.
-var viewerRetry = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 15 * time.Second}
-
 // startViewer opens a viewer on the sharer of sh. Call with c.mu held.
 func (c *Controller) startViewer(sh *Share) {
 	for _, m := range c.state.Members {
@@ -431,7 +423,7 @@ func (c *Controller) reconcile() (announceReady bool) {
 		return false
 	}
 	if sh.Seq != c.viewerSeq {
-		c.viewerSeq, c.viewerTry, c.viewerNote = sh.Seq, 0, "" // set even on failure, so a broken viewer is not relaunched every second
+		c.viewerSeq = sh.Seq // set even on failure, so a broken viewer is not relaunched every second
 		c.startViewer(sh)
 	} else if v := c.viewer; v.running() && v.marked.Load() {
 		// Name the window after what it shows, and keep it on top if asked
@@ -454,17 +446,6 @@ func (c *Controller) reconcile() (announceReady bool) {
 					c.mu.Unlock()
 				}
 			}(v.cmd.Process.Pid, c.onTop)
-		}
-	} else if v.failed() {
-		// It died on its own while the share goes on (network drop, crash): reopen it, waiting longer
-		// each time. A user who closed the window (exit code 0) gets the "reopen" button instead.
-		if v.marked.Load() {
-			c.viewerTry = 0 // it had been watching, so this is a fresh drop
-		}
-		c.viewerNote = explainViewer(v.why())
-		if c.viewerTry < len(viewerRetry) && time.Since(v.ended) >= viewerRetry[c.viewerTry] {
-			c.viewerTry++
-			c.startViewer(sh)
 		}
 	}
 	return false

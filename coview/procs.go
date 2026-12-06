@@ -160,7 +160,6 @@ func startViewer(dataDir string, id Identity, addr, sharerCert string) (*proc, e
 type proc struct {
 	cmd     *exec.Cmd
 	done    chan struct{}
-	ended   time.Time   // when it exited; read only after done
 	marked  atomic.Bool // the child logged its marker line (Moonlight: the stream is up)
 	marker  []byte
 	lastErr atomic.Value // string: the child's last "COVIEW: error" line, why it gave up
@@ -221,8 +220,8 @@ func (p *proc) Write(b []byte) (int, error) {
 	return p.logFile.Write(b)
 }
 
-// failed reports whether the child exited with an error (crash, network drop, ended in Task Manager);
-// exit code 0 means the user closed its window. Our own kill() counts too, so drop a proc you kill.
+// failed reports whether the child exited with an error (crash, network drop);
+// exit code 0 means its window was closed, by the user or by Task Manager's "End task". Our own kill() counts too, so drop a proc you kill.
 func (p *proc) failed() bool {
 	return p != nil && !p.running() && p.cmd.ProcessState.ExitCode() != 0
 }
@@ -276,6 +275,6 @@ func startLogged(cmd *exec.Cmd, logPath, marker string) (*proc, error) {
 		return nil, fmt.Errorf("启动 %s 失败: %w", filepath.Base(cmd.Path), err)
 	}
 	killWithUs(cmd.Process.Pid)
-	go func() { cmd.Wait(); f.Close(); p.ended = time.Now(); close(p.done) }()
+	go func() { cmd.Wait(); f.Close(); close(p.done) }()
 	return p, nil
 }
