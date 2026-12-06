@@ -16,9 +16,10 @@ Push-Location $App
 try {
     go run ./winres (Join-Path $Root 'dist\icon.png')  # also rewrites rsrc_windows_amd64.syso, unchanged
     if ($LASTEXITCODE -ne 0) { throw 'drawing the icon failed' }
-    $MyGo = go list -m -f '{{.Dir}}|{{.Version}}' github.com/egoist/mygo
-    if ($LASTEXITCODE -ne 0) { throw 'go list failed' }
-    $MyGoDir, $MyGoVersion = $MyGo -split '\|'
+    # Downloads MyGo first if this PC has not built CoView before (go list -m would give no folder then)
+    $MyGo = (go mod download -json github.com/egoist/mygo) -join "`n" | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or -not $MyGo.Dir) { throw 'downloading MyGo failed' }
+    $MyGoDir, $MyGoVersion = $MyGo.Dir, $MyGo.Version
 } finally { Pop-Location }
 if (Test-Path $Licenses) { Remove-Item -Recurse -Force $Licenses }
 New-Item -ItemType Directory -Force -Path $Licenses | Out-Null
