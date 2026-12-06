@@ -486,8 +486,8 @@ func (c *Controller) placer() {
 			title, onTop = "", false
 		}
 		c.mu.Unlock()
-		if hwnd == 0 || parent != 0 && stage[2] <= 0 {
-			continue // no window yet, or the page has not laid out the stage yet
+		if hwnd == 0 {
+			continue // no window yet
 		}
 		if key := fmt.Sprint(hwnd, parent, stage, title, onTop); key != done {
 			placeViewer(hwnd, parent, stage, title, onTop)

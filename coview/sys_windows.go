@@ -90,8 +90,16 @@ func placeViewer(hwnd, parent uintptr, r [4]int32, title string, onTop bool) {
 		swpNoActivate      = 0x10
 		swpFrameChanged    = 0x20
 		swpShowWindow      = 0x40
+		swpHideWindow      = 0x80
 	)
 	style, _, _ := procGetWindowLongPtrW.Call(hwnd, gwlStyle)
+	if parent != 0 && r[2] <= 0 {
+		// The page has no stage now (not laid out yet, or something covers it): keep the picture out of sight
+		if style&wsChild != 0 {
+			procSetWindowPos.Call(hwnd, 0, 0, 0, 0, 0, swpNoSize|swpNoMove|swpNoActivate|swpHideWindow)
+		}
+		return
+	}
 	if parent != 0 {
 		if style&wsChild == 0 {
 			// The style first, then the parent, as SetParent's documentation asks
