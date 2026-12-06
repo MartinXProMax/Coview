@@ -20,6 +20,9 @@ import (
 // sunshineHTTP is Sunshine's default GameStream HTTP port; the share is "ready" once it answers.
 const sunshineHTTP = "127.0.0.1:47989"
 
+// pollInterval is how often members poll the room (and their heartbeat), so how fast viewers notice a share.
+const pollInterval = 500 * time.Millisecond
+
 // Window is a shareable top-level window.
 type Window struct {
 	HWND  int64  `json:"hwnd"`
@@ -34,8 +37,8 @@ type View struct {
 	Passcode string     `json:"passcode"` // owner only
 	LocalIPs []string   `json:"localIps"` // owner only: addresses members can type to join
 	Room     *RoomState `json:"room"`
-	Sharing  bool       `json:"sharing"`  // this CoView is the sharer
-	Watching bool       `json:"watching"` // the viewer window is open
+	Sharing  bool       `json:"sharing"` // this CoView is the sharer
+	Viewer   string     `json:"viewer"`  // "", "connecting" or "watching"
 	Status   string     `json:"status"`
 	Hostname string     `json:"hostname"`
 }
@@ -69,7 +72,7 @@ func NewController(dataDir string, id Identity) *Controller {
 	c := &Controller{dataDir: dataDir, id: id, httpClient: http.Client{Timeout: 3 * time.Second}}
 	c.hostname, _ = os.Hostname()
 	go func() {
-		for range time.Tick(time.Second) {
+		for range time.Tick(pollInterval) {
 			c.tick()
 		}
 	}()
@@ -80,7 +83,13 @@ func (c *Controller) State() View {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	v := View{InRoom: c.token != "", IsOwner: c.room != nil, Room: c.state, Status: c.status, Hostname: c.hostname,
-		Sharing: c.host.running(), Watching: c.viewer.running()}
+		Sharing: c.host.running()}
+	if c.viewer.running() {
+		v.Viewer = "connecting"
+		if c.viewer.marked.Load() {
+			v.Viewer = "watching"
+		}
+	}
 	if c.room != nil {
 		v.Passcode = c.room.Passcode()
 		v.LocalIPs = localIPs()
@@ -173,7 +182,21 @@ func (c *Controller) StartShare(hwnd int64, title string) error {
 		return err
 	}
 	c.host, c.trusted, c.status = host, certsOf(st.Members), ""
+	go c.announceWhenReady(host, c.roomURL, c.token)
 	return nil
+}
+
+// announceWhenReady tells the room the moment Sunshine accepts connections, instead of waiting
+// for the next poll, so viewers start connecting as early as possible.
+func (c *Controller) announceWhenReady(host *proc, url, token string) {
+	for host.running() {
+		if conn, err := net.DialTimeout("tcp", sunshineHTTP, 100*time.Millisecond); err == nil {
+			conn.Close()
+			c.post(url, "/share", roomRequest{Token: token, Action: "ready"}, nil)
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 // StopShare ends our own share, or, for the owner, whoever is sharing.

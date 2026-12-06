@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 )
 
 // findExe returns the first existing candidate, relative to CoView.exe's folder:
@@ -91,7 +93,7 @@ func startHost(dataDir string, id Identity, nick string, hwnd int64, members []M
 	cmd := exec.Command(sunshineExe, slash("sunshine.conf"))
 	cmd.Dir = filepath.Dir(sunshineExe) // Sunshine finds its assets (shaders) relative to the working dir
 	cmd.Env = append(os.Environ(), "COVIEW_CAPTURE_HWND="+strconv.FormatInt(hwnd, 10))
-	return startLogged(cmd, filepath.Join(dir, "stdout.log"))
+	return startLogged(cmd, filepath.Join(dir, "stdout.log"), "")
 }
 
 // startViewer runs Moonlight in watch-only mode against the sharer at addr, trusting sharerCert
@@ -116,13 +118,25 @@ func startViewer(dataDir string, id Identity, addr, sharerCert string) (*proc, e
 		"COVIEW_CLIENT_KEY="+id.KeyPath,
 		"COVIEW_SERVER_CERT="+serverCert,
 	)
-	return startLogged(cmd, filepath.Join(dir, "stdout.log"))
+	return startLogged(cmd, filepath.Join(dir, "stdout.log"), "COVIEW: stream started")
 }
 
 // proc is a started child process; done closes when it exits.
 type proc struct {
-	cmd  *exec.Cmd
-	done chan struct{}
+	cmd     *exec.Cmd
+	done    chan struct{}
+	marked  atomic.Bool // the child logged its marker line (Moonlight: the stream is up)
+	marker  []byte
+	logFile *os.File
+}
+
+// Write tees the child's output to its log file and watches for the marker.
+// shortcut: a marker split across two writes is missed; fine while the child logs whole lines.
+func (p *proc) Write(b []byte) (int, error) {
+	if p.marker != nil && !p.marked.Load() && bytes.Contains(b, p.marker) {
+		p.marked.Store(true)
+	}
+	return p.logFile.Write(b)
 }
 
 func (p *proc) running() bool {
@@ -144,18 +158,21 @@ func (p *proc) kill() {
 	}
 }
 
-func startLogged(cmd *exec.Cmd, logPath string) (*proc, error) {
+func startLogged(cmd *exec.Cmd, logPath, marker string) (*proc, error) {
 	f, err := os.Create(logPath)
 	if err != nil {
 		return nil, err
 	}
-	cmd.Stdout, cmd.Stderr = f, f
+	p := &proc{cmd: cmd, done: make(chan struct{}), logFile: f}
+	if marker != "" {
+		p.marker = []byte(marker)
+	}
+	cmd.Stdout, cmd.Stderr = p, p
 	hideConsole(cmd)
 	if err := cmd.Start(); err != nil {
 		f.Close()
 		return nil, fmt.Errorf("启动 %s 失败: %w", filepath.Base(cmd.Path), err)
 	}
-	p := &proc{cmd: cmd, done: make(chan struct{})}
 	go func() { cmd.Wait(); f.Close(); close(p.done) }()
 	return p, nil
 }

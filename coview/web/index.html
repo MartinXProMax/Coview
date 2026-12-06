@@ -22,6 +22,9 @@
   li { padding: 6px 0; border-bottom: 1px solid #8882; }
   #windows li { cursor: pointer; }
   #windows li:hover { background: #8882; }
+  .spinner { display: inline-block; width: 12px; height: 12px; margin-right: 6px; vertical-align: -1px;
+             border: 2px solid #8886; border-top-color: #2f6fed; border-radius: 50%; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
 </style>
 </head>
 <body>
@@ -65,7 +68,7 @@
 
   <section>
     <h2>当前共享</h2>
-    <div id="shareLine"></div>
+    <div><span id="spinner" class="spinner hidden"></span><span id="shareLine"></span></div>
     <div id="statusLine" class="muted"></div>
     <button class="primary hidden" id="startBtn" onclick="openPicker()">开始共享</button>
     <button class="hidden" id="stopBtn" onclick="act(() => mygo.call('CoView.StopShare'))">停止共享</button>
@@ -135,18 +138,28 @@ async function refresh() {
     $('allowAllToggle').checked = room.allowAll;
   }
 
-  const sharer = share && byId[share.memberId];
+  const who = share && byId[share.memberId] ? byId[share.memberId].name : '?';
   const mine = share && share.memberId === room.you;
-  if (!share) $('shareLine').textContent = '没有人在共享';
-  else if (mine) $('shareLine').textContent = '你正在共享：' + share.title + (share.ready ? '' : '（启动中…）');
-  else $('shareLine').textContent = (sharer ? sharer.name : '?') + ' 正在共享：' + share.title + (share.ready ? '' : '（启动中…）');
-  $('statusLine').textContent = v.status || (share && !mine && v.watching ? '观看窗口已打开' : '');
+  // Each step of a share start gets its own line, so a few seconds of waiting never looks like a hang
+  let line, busy = true;
+  if (!share) { line = '没有人在共享'; busy = false; }
+  else if (mine) {
+    line = share.ready ? '你正在共享：' + share.title : '正在启动共享…';
+    busy = !share.ready;
+  }
+  else if (!share.ready) line = who + ' 正在启动共享…';
+  else if (v.viewer === 'connecting') line = '正在打开 ' + who + ' 的共享：' + share.title;
+  else if (v.viewer === 'watching') { line = '正在观看 ' + who + ' 的共享：' + share.title; busy = false; }
+  else { line = who + ' 正在共享：' + share.title + '（观看窗口已关闭）'; busy = false; }
+  $('shareLine').textContent = line;
+  show('spinner', busy);
+  $('statusLine').textContent = v.status || (busy ? '通常需要几秒钟' : '');
 
   const canShare = !share && (v.isOwner || room.allowAll);
   show('startBtn', canShare);
   show('stopBtn', mine || (share && v.isOwner));
   $('stopBtn').textContent = mine ? '停止共享' : '强制停止';
-  show('reopenBtn', share && !mine && share.ready && !v.watching);
+  show('reopenBtn', share && !mine && share.ready && !v.viewer);
   if (!canShare) show('picker', false);
 
   $('members').replaceChildren(...members.map((m) => {
@@ -157,7 +170,7 @@ async function refresh() {
 }
 
 refresh();
-setInterval(refresh, 1000);
+setInterval(refresh, 500);
 </script>
 </body>
 </html>
