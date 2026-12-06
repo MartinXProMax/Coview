@@ -68,18 +68,19 @@ type Controller struct {
 	gen      int // bumped by every local change, so a poll that raced with it is dropped
 	status   string
 
-	host       *proc
-	shareHWND  int64  // window our host captures
-	trusted    string // member certs last written to Sunshine's state file
-	viewer     *proc
-	viewerSeq  int    // share the viewer was started for
-	viewerTry  int    // reconnects since the viewer last reached "watching"
-	viewerNote string // why it last dropped
-	volume     int    // 0-100, also in viewer\volume where Moonlight reads it
-	onTop      bool
-	styled     string // title and on-top state last applied to the viewer window
-	hostname   string
-	httpClient http.Client
+	host         *proc
+	shareHWND    int64  // window our host captures
+	trusted      string // member certs last written to Sunshine's state file
+	viewer       *proc
+	viewerSeq    int    // share the viewer was started for
+	viewerTry    int    // reconnects since the viewer last reached "watching"
+	viewerNote   string // why it last dropped
+	volume       int    // 0-100, also in viewer\volume where Moonlight reads it
+	onTop        bool
+	styled       string    // title and on-top state last applied to the viewer window
+	firewallOnce sync.Once // asked Windows to let other PCs in, see openFirewall
+	hostname     string
+	httpClient   http.Client
 }
 
 func NewController(dataDir string, id Identity) *Controller {
@@ -121,6 +122,7 @@ func (c *Controller) State() View {
 }
 
 func (c *Controller) CreateRoom(nick, name string, allowAll bool) error {
+	c.openFirewall()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.token != "" {
@@ -201,6 +203,7 @@ func (c *Controller) ListWindows() []Window { return listWindows() }
 func (c *Controller) FindRooms() []FoundRoom { return discoverRooms(800 * time.Millisecond) }
 
 func (c *Controller) StartShare(hwnd int64, title string) error {
+	c.openFirewall()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.token == "" {
@@ -220,6 +223,18 @@ func (c *Controller) StartShare(hwnd int64, title string) error {
 	c.host, c.shareHWND, c.trusted, c.status = host, hwnd, certsOf(st.Members), ""
 	go c.announceWhenReady(host, c.roomURL, c.token)
 	return nil
+}
+
+// openFirewall lets other PCs reach our room and stream before we start listening. It may show
+// a UAC prompt, so it runs without c.mu, and it asks at most once per run.
+func (c *Controller) openFirewall() {
+	c.firewallOnce.Do(func() {
+		if !allowThroughFirewall() {
+			c.mu.Lock()
+			c.status = "没有放行防火墙，其他电脑可能连不上你。可以在 Windows 的“允许应用通过防火墙”里勾上 CoView 和 sunshine。"
+			c.mu.Unlock()
+		}
+	})
 }
 
 // announceWhenReady tells the room the moment Sunshine accepts connections, instead of waiting

@@ -10,4 +10,5 @@ func listWindows() []Window              { return nil }
 func windowExists(int64) bool            { return true }
 func windowMinimized(int64) bool         { return false }
 func styleViewer(int, string, bool) bool { return true }
+func allowThroughFirewall() bool         { return true }
 func killWithUs(int)                     {}
