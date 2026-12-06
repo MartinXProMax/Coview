@@ -129,7 +129,7 @@ func writeCaptureTarget(dataDir string, hwnd int64) error {
 
 // startViewer runs Moonlight in watch-only mode against the sharer at addr, trusting sharerCert
 // instead of PIN pairing. Its settings stay in dataDir\viewer (portable mode), apart from any real Moonlight.
-func startViewer(dataDir string, id Identity, addr, sharerCert string) (*proc, error) {
+func startViewer(dataDir string, id Identity, addr, sharerCert string, pb Playback) (*proc, error) {
 	dir := filepath.Join(dataDir, "viewer")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
@@ -144,7 +144,7 @@ func startViewer(dataDir string, id Identity, addr, sharerCert string) (*proc, e
 	if _, err := os.Stat(volumeFile(dataDir)); err != nil {
 		writeVolume(dataDir, 100)
 	}
-	cmd := exec.Command(moonlightExe, "stream", addr, "CoView", "--display-mode", "windowed", "--audio-on-host")
+	cmd := exec.Command(moonlightExe, append([]string{"stream", addr, "CoView", "--audio-on-host"}, pb.args()...)...)
 	cmd.Dir = dir // Moonlight looks for portable.dat in the working dir
 	cmd.Env = append(os.Environ(),
 		"COVIEW_VIEW_ONLY=1",

@@ -26,6 +26,8 @@
   .spinner { display: inline-block; width: 12px; height: 12px; margin-right: 6px; vertical-align: -1px;
              border: 2px solid #8886; border-top-color: #2f6fed; border-radius: 50%; animation: spin .8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
+  summary { cursor: pointer; font-size: 15px; font-weight: bold; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
 </style>
 </head>
 <body>
@@ -99,6 +101,32 @@
   </section>
 </div>
 
+<section>
+  <details>
+    <summary>播放设置</summary>
+    <div class="muted">只影响你自己看到的画面，共享者会给每位观众单独编码。观看中修改会自动重新打开观看窗口。</div>
+    <div class="grid">
+      <label>分辨率
+        <select id="pb-resolution"><option value="720">720p</option><option value="1080">1080p</option><option value="1440">1440p</option><option value="4K">4K</option></select></label>
+      <label>帧率
+        <select id="pb-fps"><option value="30">30</option><option value="60">60</option><option value="120">120（共享者的屏幕要有 120Hz）</option></select></label>
+      <label>码率
+        <select id="pb-bitrateMbps"><option value="0">自动（按分辨率和帧率）</option><option value="5">5 Mbps</option><option value="10">10 Mbps</option><option value="20">20 Mbps</option><option value="40">40 Mbps</option><option value="80">80 Mbps</option></select></label>
+      <label>显示方式
+        <select id="pb-displayMode"><option value="windowed">窗口</option><option value="borderless">无边框全屏</option><option value="fullscreen">独占全屏</option></select></label>
+      <label>视频编码
+        <select id="pb-codec"><option value="auto">自动</option><option value="H.264">H.264（兼容性最好）</option><option value="HEVC">HEVC</option><option value="AV1">AV1（需要较新的显卡）</option></select></label>
+      <label>解码方式
+        <select id="pb-decoder"><option value="auto">自动</option><option value="hardware">硬件解码</option><option value="software">软件解码（花屏或黑屏时试试）</option></select></label>
+    </div>
+    <label><input type="checkbox" id="pb-vsync"> 垂直同步（防止画面撕裂，延迟略高）</label>
+    <label><input type="checkbox" id="pb-framePacing"> 帧平滑（画面更顺，延迟略高）</label>
+    <label><input type="checkbox" id="pb-overlay"> 在观看窗口里显示性能信息</label>
+    <label><input type="checkbox" id="pb-muteOnBlur"> 观看窗口不在最前面时静音</label>
+    <label><input type="checkbox" id="pb-keepAwake"> 观看时不让屏幕休眠</label>
+  </details>
+</section>
+
 <script>
 const $ = (id) => document.getElementById(id);
 const val = (id) => $(id).value.trim();
@@ -148,6 +176,23 @@ async function scan() {
   if (!rooms.length) ul.replaceChildren(li('没找到房间。确认朋友已经创建房间，或在下面直接输入地址。', 'muted'));
 }
 
+// Playback settings: the form mirrors the saved settings, and every change saves the whole form
+const pbFields = ['resolution', 'fps', 'bitrateMbps', 'displayMode', 'codec', 'decoder', 'vsync', 'framePacing', 'overlay', 'muteOnBlur', 'keepAwake'];
+let pbShown = false;
+function showPlayback(pb) {
+  for (const k of pbFields) {
+    const el = $('pb-' + k);
+    if (el.type === 'checkbox') el.checked = pb[k]; else el.value = String(pb[k]);
+  }
+  pbShown = true;
+}
+for (const k of pbFields) {
+  $('pb-' + k).onchange = () => act(() => mygo.call('CoView.SetPlayback', Object.fromEntries(pbFields.map((f) => {
+    const el = $('pb-' + f);
+    return [f, el.type === 'checkbox' ? el.checked : f === 'fps' || f === 'bitrateMbps' ? +el.value : el.value];
+  }))));
+}
+
 let wasInRoom = false;
 async function refresh() {
   let v;
@@ -155,6 +200,7 @@ async function refresh() {
   if (wasInRoom && !v.inRoom) scan();
   wasInRoom = v.inRoom;
   if (!$('nick').value && v.hostname) $('nick').value = v.hostname;
+  if (!pbShown && v.playback) showPlayback(v.playback);
   show('lobby', !v.inRoom);
   show('inroom', v.inRoom);
   if (!v.inRoom) {

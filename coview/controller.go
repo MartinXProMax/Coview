@@ -45,6 +45,7 @@ type View struct {
 	ViewerStats string     `json:"viewerStats"` // how the stream is doing, while watching
 	Volume      int        `json:"volume"`      // viewer volume, 0-100
 	OnTop       bool       `json:"onTop"`       // keep the viewer window above other windows
+	Playback    Playback   `json:"playback"`
 	Status      string     `json:"status"`
 	Hostname    string     `json:"hostname"`
 }
@@ -74,6 +75,7 @@ type Controller struct {
 	viewerSeq    int // share the viewer was started for
 	volume       int // 0-100, also in viewer\volume where Moonlight reads it
 	onTop        bool
+	playback     Playback  // stream settings for the next viewer; also in playback.json
 	styled       string    // title and on-top state last applied to the viewer window
 	firewallOnce sync.Once // asked Windows to let other PCs in, see openFirewall
 	hostname     string
@@ -84,6 +86,7 @@ func NewController(dataDir string, id Identity) *Controller {
 	c := &Controller{dataDir: dataDir, id: id, httpClient: http.Client{Timeout: 3 * time.Second}}
 	c.hostname, _ = os.Hostname()
 	c.volume = readVolume(dataDir)
+	c.playback = readPlayback(dataDir)
 	go func() {
 		for range time.Tick(pollInterval) {
 			c.tick()
@@ -96,7 +99,7 @@ func (c *Controller) State() View {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	v := View{InRoom: c.token != "", IsOwner: c.room != nil, Room: c.state, Status: c.status, Hostname: c.hostname,
-		Sharing: c.host.running(), Volume: c.volume, OnTop: c.onTop}
+		Sharing: c.host.running(), Volume: c.volume, OnTop: c.onTop, Playback: c.playback}
 	if v.Sharing && windowMinimized(c.shareHWND) {
 		// Windows stops drawing minimized windows, so capture gets no new frames
 		v.ShareNote = "共享的窗口被最小化了，大家看到的是静止画面。把它还原就好，放在其他窗口后面也没关系。"
@@ -315,7 +318,7 @@ func (c *Controller) startViewer(sh *Share) {
 		if ip := net.ParseIP(addr); ip != nil && ip.IsLoopback() {
 			addr = c.roomHost
 		}
-		v, err := startViewer(c.dataDir, c.id, addr, m.Cert)
+		v, err := startViewer(c.dataDir, c.id, addr, m.Cert, c.playback)
 		if err != nil {
 			c.status = err.Error()
 		}
@@ -336,6 +339,20 @@ func (c *Controller) SetOnTop(on bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.onTop = on
+}
+
+// SetPlayback saves the viewer's stream settings; a viewer that is open reopens with them.
+func (c *Controller) SetPlayback(p Playback) error {
+	if err := writePlayback(c.dataDir, p); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.playback = p
+	if c.viewer.running() {
+		c.viewerSeq = 0
+	}
+	return nil
 }
 
 // ReopenViewer reopens the viewer window after the user closed it.
