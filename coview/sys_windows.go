@@ -23,6 +23,7 @@ var (
 	procSetWindowTextW        = user32.NewProc("SetWindowTextW")
 	procSetWindowPos          = user32.NewProc("SetWindowPos")
 	procGetClassNameW         = user32.NewProc("GetClassNameW")
+	procGetWindowTextLengthW  = user32.NewProc("GetWindowTextLengthW")
 	procSetParent             = user32.NewProc("SetParent")
 	procSetWindowLongPtrW     = user32.NewProc("SetWindowLongPtrW")
 	procEnableWindow          = user32.NewProc("EnableWindow")
@@ -45,7 +46,7 @@ func windowExists(hwnd int64) bool {
 }
 
 // viewerWindow finds the stream window of Moonlight process pid (SDL's window class), or 0
-// while there is none. Once placeViewer has put it inside CoView it is no longer
+// while there is none. It may still be hidden: with COVIEW_EMBED, Moonlight leaves showing it to us. Once placeViewer has put it inside CoView it is no longer
 // top-level, so look for it only once.
 func viewerWindow(pid int) uintptr {
 	enumMu.Lock()
@@ -61,8 +62,8 @@ func findSDLWindow(hwnd, _ uintptr) uintptr {
 	if pid != findPID {
 		return 1
 	}
-	if v, _, _ := procIsWindowVisible.Call(hwnd); v == 0 {
-		return 1 // Moonlight's hidden test windows, made and dropped while it probes the decoder
+	if n, _, _ := procGetWindowTextLengthW.Call(hwnd); n == 0 {
+		return 1 // Moonlight's untitled test windows, made and dropped while it probes the decoder
 	}
 	var buf [16]uint16
 	n, _, _ := procGetClassNameW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
@@ -118,7 +119,7 @@ func placeViewer(hwnd, parent uintptr, r [4]int32, title string, onTop bool) {
 	if onTop {
 		after = ^uintptr(0) // HWND_TOPMOST (-1)
 	}
-	procSetWindowPos.Call(hwnd, after, 0, 0, 0, 0, swpNoSize|swpNoMove|swpNoActivate)
+	procSetWindowPos.Call(hwnd, after, 0, 0, 0, 0, swpNoSize|swpNoMove|swpNoActivate|swpShowWindow)
 }
 
 // closeWindow asks a window to close, as its close button does.
