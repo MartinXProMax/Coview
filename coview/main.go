@@ -34,6 +34,18 @@ func main() {
 	sub, _ := fs.Sub(web, "web")
 	mygo.SetFrontend(sub)
 	mygo.App.WhenReady(func() {
+		if !mygo.WebViewAvailable() { // older Windows 10 without Edge: NewWindow would panic with no window shown
+			go func() {
+				r, _ := mygo.Dialog.Message(mygo.MessageOptions{Type: mygo.MessageError, Title: "CoView",
+					Message: "这台电脑缺少 Microsoft Edge WebView2 运行库，CoView 需要它来显示界面。",
+					Detail:  "装好后重新打开 CoView 即可（免费，约 2 分钟）。", Buttons: []string{"打开下载页面", "退出"}})
+				if r.Button == 0 {
+					mygo.Shell.OpenExternal(webview2Download)
+				}
+				mygo.App.Quit()
+			}()
+			return
+		}
 		mygo.NewWindow(mygo.WindowOptions{Title: "CoView", URL: "/", Width: 560, Height: 720, MinWidth: 420, MinHeight: 520})
 	})
 	err = mygo.App.Run()
@@ -42,3 +54,6 @@ func main() {
 		log.Fatal(err)
 	}
 }
+
+// webview2Download is Microsoft's Evergreen WebView2 Runtime page (the link mygo itself names).
+const webview2Download = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
