@@ -44,8 +44,8 @@ func windowExists(hwnd int64) bool {
 	return r != 0
 }
 
-// viewerWindow finds the stream window of Moonlight process pid (SDL's window class, hidden
-// or not), or 0 while there is none. Once placeViewer has put it inside CoView it is no longer
+// viewerWindow finds the stream window of Moonlight process pid (SDL's window class), or 0
+// while there is none. Once placeViewer has put it inside CoView it is no longer
 // top-level, so look for it only once.
 func viewerWindow(pid int) uintptr {
 	enumMu.Lock()
@@ -60,6 +60,9 @@ func findSDLWindow(hwnd, _ uintptr) uintptr {
 	procGetWindowThreadPID.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
 	if pid != findPID {
 		return 1
+	}
+	if v, _, _ := procIsWindowVisible.Call(hwnd); v == 0 {
+		return 1 // Moonlight's hidden test windows, made and dropped while it probes the decoder
 	}
 	var buf [16]uint16
 	n, _, _ := procGetClassNameW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))

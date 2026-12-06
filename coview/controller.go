@@ -337,13 +337,14 @@ func (c *Controller) startViewer(sh *Share) {
 }
 
 // findViewerWindow notes v's stream window as soon as Moonlight opens it, so that it moves into
-// the page before it is seen as a window of its own for long.
+// the page before it is seen as a window of its own for long; and again if that window goes.
 func (c *Controller) findViewerWindow(v *proc) {
 	for v.running() {
-		if h := viewerWindow(v.cmd.Process.Pid); h != 0 {
-			v.window.Store(h)
-			c.kick()
-			return
+		if h := v.window.Load(); h == 0 || !windowExists(int64(h)) {
+			if found := viewerWindow(v.cmd.Process.Pid); found != h {
+				v.window.Store(found)
+				c.kick()
+			}
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
