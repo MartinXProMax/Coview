@@ -1,0 +1,8 @@
+[submodule "Sunshine"]
+	path = Sunshine
+	url = https://github.com/MartinXProMax/Sunshine.git
+	branch = coview-m1
+[submodule "moonlight-qt"]
+	path = moonlight-qt
+	url = https://github.com/MartinXProMax/moonlight-qt.git
+	branch = coview-m1
