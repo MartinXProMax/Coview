@@ -214,6 +214,25 @@ func (c *Controller) announceWhenReady(host *proc, url, token string) {
 	}
 }
 
+// SwitchShare points our running share at another window; viewers stay connected.
+func (c *Controller) SwitchShare(hwnd int64, title string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.host.running() {
+		return errors.New("你没有在共享")
+	}
+	if err := writeCaptureTarget(c.dataDir, hwnd); err != nil {
+		return err
+	}
+	c.shareHWND = hwnd
+	var st RoomState
+	if err := c.post(c.roomURL, "/share", roomRequest{Token: c.token, Action: "title", Title: title}, &st); err != nil {
+		return err
+	}
+	c.state = &st
+	return nil
+}
+
 // StopShare ends our own share, or, for the owner, whoever is sharing.
 func (c *Controller) StopShare() error {
 	c.mu.Lock()

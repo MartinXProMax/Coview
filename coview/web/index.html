@@ -73,7 +73,8 @@
     <h2>当前共享</h2>
     <div><span id="spinner" class="spinner hidden"></span><span id="shareLine"></span></div>
     <div id="statusLine" class="muted"></div>
-    <button class="primary hidden" id="startBtn" onclick="openPicker()">开始共享</button>
+    <button class="primary hidden" id="startBtn" onclick="openPicker('CoView.StartShare')">开始共享</button>
+    <button class="hidden" id="switchBtn" onclick="openPicker('CoView.SwitchShare')">换一个窗口</button>
     <button class="hidden" id="stopBtn" onclick="act(() => mygo.call('CoView.StopShare'))">停止共享</button>
     <button class="hidden" id="reopenBtn" onclick="act(() => mygo.call('CoView.ReopenViewer'))">重新打开观看窗口</button>
   </section>
@@ -104,13 +105,16 @@ async function act(fn) {
   refresh();
 }
 
-async function openPicker() {
+// pickFor is what picking a window does: start a share, or switch the running one to it
+let pickFor = 'CoView.StartShare';
+async function openPicker(method) {
+  if (method) pickFor = method;
   const list = await mygo.call('CoView.ListWindows');
   const ul = $('windows');
   ul.replaceChildren(...(list || []).map((w) => {
     const li = document.createElement('li');
     li.textContent = w.title + (w.app ? '  —  ' + w.app : '');
-    li.onclick = () => { show('picker', false); act(() => mygo.call('CoView.StartShare', w.hwnd, w.title)); };
+    li.onclick = () => { show('picker', false); act(() => mygo.call(pickFor, w.hwnd, w.title)); };
     return li;
   }));
   show('picker', true);
@@ -184,11 +188,13 @@ async function refresh() {
   $('statusLine').textContent = v.status || (busy ? '通常需要几秒钟' : '');
 
   const canShare = !share && (v.isOwner || room.allowAll);
+  const sharingNow = mine && share.ready;
   show('startBtn', canShare);
+  show('switchBtn', sharingNow);
   show('stopBtn', mine || (share && v.isOwner));
   $('stopBtn').textContent = mine ? '停止共享' : '强制停止';
   show('reopenBtn', share && !mine && share.ready && v.viewer !== 'watching');
-  if (!canShare) show('picker', false);
+  if (pickFor === 'CoView.SwitchShare' ? !sharingNow : !canShare) show('picker', false);
 
   $('members').replaceChildren(...members.map((m) => {
     const li = document.createElement('li');

@@ -91,10 +91,21 @@ func startHost(dataDir string, id Identity, nick string, hwnd int64, members []M
 	if err := os.WriteFile(filepath.Join(dir, "sunshine.conf"), []byte(conf), 0o600); err != nil {
 		return nil, err
 	}
+	if err := writeCaptureTarget(dataDir, hwnd); err != nil {
+		return nil, err
+	}
 	cmd := exec.Command(sunshineExe, slash("sunshine.conf"))
 	cmd.Dir = filepath.Dir(sunshineExe) // Sunshine finds its assets (shaders) relative to the working dir
-	cmd.Env = append(os.Environ(), "COVIEW_CAPTURE_HWND="+strconv.FormatInt(hwnd, 10))
+	cmd.Env = append(os.Environ(), "COVIEW_CAPTURE_FILE="+captureFile(dataDir))
 	return startLogged(cmd, filepath.Join(dir, "stdout.log"), "")
+}
+
+func captureFile(dataDir string) string { return filepath.Join(dataDir, "host", "capture_hwnd") }
+
+// writeCaptureTarget tells our Sunshine which window to capture; it rereads the file every 250 ms,
+// so rewriting it switches windows mid-share. A plain write is enough: Sunshine ignores an empty read.
+func writeCaptureTarget(dataDir string, hwnd int64) error {
+	return os.WriteFile(captureFile(dataDir), []byte(strconv.FormatInt(hwnd, 10)), 0o600)
 }
 
 // startViewer runs Moonlight in watch-only mode against the sharer at addr, trusting sharerCert

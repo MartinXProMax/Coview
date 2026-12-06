@@ -169,7 +169,7 @@ type roomRequest struct {
 	Passcode string `json:"passcode"`
 	Name     string `json:"name"`
 	Cert     string `json:"cert"`
-	Action   string `json:"action"` // share: start | ready | stop
+	Action   string `json:"action"` // share: start | ready | title | stop
 	Title    string `json:"title"`
 }
 
@@ -217,6 +217,11 @@ func (r *Room) Handler() http.Handler {
 				return nil, http.StatusConflict, "你没有在共享"
 			}
 			r.share.Ready = true
+		case "title": // the sharer switched windows; same share, so viewers stay connected
+			if r.share == nil || r.share.MemberID != m.ID {
+				return nil, http.StatusConflict, "你没有在共享"
+			}
+			r.share.Title = in.Title
 		case "stop":
 			if r.share != nil && (r.share.MemberID == m.ID || m.Owner) {
 				r.share = nil
