@@ -28,6 +28,7 @@ type Window struct {
 	HWND  int64  `json:"hwnd"`
 	Title string `json:"title"`
 	App   string `json:"app"`
+	pid   uint32
 }
 
 // View is everything the page shows. The page polls CoView.State.
@@ -43,6 +44,8 @@ type View struct {
 	ViewerTry   int        `json:"viewerTry"`   // reconnect attempt, from 1, while reconnecting
 	ViewerNote  string     `json:"viewerNote"`  // why the viewer dropped, until it is watching again
 	ViewerStats string     `json:"viewerStats"` // how the stream is doing, while watching
+	Volume      int        `json:"volume"`      // viewer volume, 0-100
+	OnTop       bool       `json:"onTop"`       // keep the viewer window above other windows
 	Status      string     `json:"status"`
 	Hostname    string     `json:"hostname"`
 }
@@ -72,6 +75,9 @@ type Controller struct {
 	viewerSeq  int    // share the viewer was started for
 	viewerTry  int    // reconnects since the viewer last reached "watching"
 	viewerNote string // why it last dropped
+	volume     int    // 0-100, also in viewer\volume where Moonlight reads it
+	onTop      bool
+	styled     string // title and on-top state last applied to the viewer window
 	hostname   string
 	httpClient http.Client
 }
@@ -79,6 +85,7 @@ type Controller struct {
 func NewController(dataDir string, id Identity) *Controller {
 	c := &Controller{dataDir: dataDir, id: id, httpClient: http.Client{Timeout: 3 * time.Second}}
 	c.hostname, _ = os.Hostname()
+	c.volume = readVolume(dataDir)
 	go func() {
 		for range time.Tick(pollInterval) {
 			c.tick()
@@ -91,7 +98,7 @@ func (c *Controller) State() View {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	v := View{InRoom: c.token != "", IsOwner: c.room != nil, Room: c.state, Status: c.status, Hostname: c.hostname,
-		Sharing: c.host.running()}
+		Sharing: c.host.running(), Volume: c.volume, OnTop: c.onTop}
 	if v.Sharing && windowMinimized(c.shareHWND) {
 		// Windows stops drawing minimized windows, so capture gets no new frames
 		v.ShareNote = "共享的窗口被最小化了，大家看到的是静止画面。把它还原就好，放在其他窗口后面也没关系。"
@@ -309,6 +316,21 @@ func (c *Controller) startViewer(sh *Share) {
 	}
 }
 
+// SetVolume sets how loud the viewer plays, 0-100; Moonlight picks it up within a second.
+func (c *Controller) SetVolume(volume int) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.volume = min(max(volume, 0), 100)
+	return writeVolume(c.dataDir, c.volume)
+}
+
+// SetOnTop keeps the viewer window above other windows, or not.
+func (c *Controller) SetOnTop(on bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.onTop = on
+}
+
 // ReopenViewer reopens the viewer window after the user closed it.
 func (c *Controller) ReopenViewer() {
 	c.mu.Lock()
@@ -396,7 +418,29 @@ func (c *Controller) reconcile() (announceReady bool) {
 	if sh.Seq != c.viewerSeq {
 		c.viewerSeq, c.viewerTry, c.viewerNote = sh.Seq, 0, "" // set even on failure, so a broken viewer is not relaunched every second
 		c.startViewer(sh)
-	} else if v := c.viewer; v.failed() {
+	} else if v := c.viewer; v.running() && v.marked.Load() {
+		// Name the window after what it shows, and keep it on top if asked
+		who := "?"
+		for _, m := range c.state.Members {
+			if m.ID == sh.MemberID {
+				who = m.Name
+			}
+		}
+		title := "CoView · 正在看 " + who + " 的共享：" + sh.Title
+		if key := fmt.Sprint(v.cmd.Process.Pid, title, c.onTop); key != c.styled {
+			c.styled = key
+			// Off the lock: setting another process's window title waits for that process
+			go func(pid int, onTop bool) {
+				if !styleViewer(pid, title, onTop) {
+					c.mu.Lock()
+					if c.styled == key {
+						c.styled = "" // window not up yet: try again on the next poll
+					}
+					c.mu.Unlock()
+				}
+			}(v.cmd.Process.Pid, c.onTop)
+		}
+	} else if v.failed() {
 		// It died on its own while the share goes on (network drop, crash): reopen it, waiting longer
 		// each time. A user who closed the window (exit code 0) gets the "reopen" button instead.
 		if v.marked.Load() {

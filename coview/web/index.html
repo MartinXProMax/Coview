@@ -77,6 +77,12 @@
     <button class="hidden" id="switchBtn" onclick="openPicker('CoView.SwitchShare')">换一个窗口</button>
     <button class="hidden" id="stopBtn" onclick="act(() => mygo.call('CoView.StopShare'))">停止共享</button>
     <button class="hidden" id="reopenBtn" onclick="act(() => mygo.call('CoView.ReopenViewer'))">重新打开观看窗口</button>
+    <div id="viewerControls" class="hidden">
+      <label>观看音量 <span id="volumeText"></span>
+        <input type="range" id="volume" min="0" max="100" oninput="$('volumeText').textContent = this.value" onchange="act(() => mygo.call('CoView.SetVolume', +this.value))">
+      </label>
+      <label><input type="checkbox" id="onTop" onchange="act(() => mygo.call('CoView.SetOnTop', this.checked))"> 观看窗口保持在最上层</label>
+    </div>
   </section>
 
   <section id="picker" class="hidden">
@@ -196,6 +202,9 @@ async function refresh() {
   show('stopBtn', mine || (share && v.isOwner));
   $('stopBtn').textContent = mine ? '停止共享' : '强制停止';
   show('reopenBtn', share && !mine && share.ready && v.viewer !== 'watching');
+  show('viewerControls', share && !mine);
+  if (document.activeElement !== $('volume')) { $('volume').value = v.volume; $('volumeText').textContent = v.volume; }
+  $('onTop').checked = v.onTop;
   if (pickFor === 'CoView.SwitchShare' ? !sharingNow : !canShare) show('picker', false);
 
   $('members').replaceChildren(...members.map((m) => {

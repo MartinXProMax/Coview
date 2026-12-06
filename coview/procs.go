@@ -100,6 +100,25 @@ func startHost(dataDir string, id Identity, nick string, hwnd int64, members []M
 	return startLogged(cmd, filepath.Join(dir, "stdout.log"), "")
 }
 
+func volumeFile(dataDir string) string { return filepath.Join(dataDir, "viewer", "volume") }
+
+// readVolume is the viewer volume last set, 100 if never.
+func readVolume(dataDir string) int {
+	b, err := os.ReadFile(volumeFile(dataDir))
+	if v, err2 := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && err2 == nil {
+		return v
+	}
+	return 100
+}
+
+// writeVolume tells Moonlight how loud to play; it rereads the file about once a second.
+func writeVolume(dataDir string, volume int) error {
+	if err := os.MkdirAll(filepath.Dir(volumeFile(dataDir)), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(volumeFile(dataDir), []byte(strconv.Itoa(volume)), 0o600)
+}
+
 func captureFile(dataDir string) string { return filepath.Join(dataDir, "host", "capture_hwnd") }
 
 // writeCaptureTarget tells our Sunshine which window to capture; it rereads the file every 250 ms,
@@ -122,6 +141,9 @@ func startViewer(dataDir string, id Identity, addr, sharerCert string) (*proc, e
 	if err := os.WriteFile(serverCert, []byte(sharerCert), 0o600); err != nil {
 		return nil, err
 	}
+	if _, err := os.Stat(volumeFile(dataDir)); err != nil {
+		writeVolume(dataDir, 100)
+	}
 	cmd := exec.Command(moonlightExe, "stream", addr, "CoView", "--display-mode", "windowed", "--audio-on-host")
 	cmd.Dir = dir // Moonlight looks for portable.dat in the working dir
 	cmd.Env = append(os.Environ(),
@@ -129,6 +151,7 @@ func startViewer(dataDir string, id Identity, addr, sharerCert string) (*proc, e
 		"COVIEW_CLIENT_CERT="+id.CertPath,
 		"COVIEW_CLIENT_KEY="+id.KeyPath,
 		"COVIEW_SERVER_CERT="+serverCert,
+		"COVIEW_VOLUME_FILE="+volumeFile(dataDir),
 	)
 	return startLogged(cmd, filepath.Join(dir, "stdout.log"), "COVIEW: stream started")
 }

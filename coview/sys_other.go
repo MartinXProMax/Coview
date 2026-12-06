@@ -5,8 +5,9 @@ package main
 import "os/exec"
 
 // CoView only ships for Windows; these stubs let the room logic build and test elsewhere.
-func hideConsole(*exec.Cmd)      {}
-func listWindows() []Window      { return nil }
-func windowExists(int64) bool    { return true }
-func windowMinimized(int64) bool { return false }
-func killWithUs(int)             {}
+func hideConsole(*exec.Cmd)              {}
+func listWindows() []Window              { return nil }
+func windowExists(int64) bool            { return true }
+func windowMinimized(int64) bool         { return false }
+func styleViewer(int, string, bool) bool { return true }
+func killWithUs(int)                     {}

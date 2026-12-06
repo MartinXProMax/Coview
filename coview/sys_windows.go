@@ -20,6 +20,8 @@ var (
 	procGetWindowThreadPID    = user32.NewProc("GetWindowThreadProcessId")
 	procIsWindow              = user32.NewProc("IsWindow")
 	procIsIconic              = user32.NewProc("IsIconic")
+	procSetWindowTextW        = user32.NewProc("SetWindowTextW")
+	procSetWindowPos          = user32.NewProc("SetWindowPos")
 	procDwmGetWindowAttribute = syscall.NewLazyDLL("dwmapi.dll").NewProc("DwmGetWindowAttribute")
 	kernel32                  = syscall.NewLazyDLL("kernel32.dll")
 	procQueryFullImageName    = kernel32.NewProc("QueryFullProcessImageNameW")
@@ -31,6 +33,24 @@ var (
 func windowExists(hwnd int64) bool {
 	r, _, _ := procIsWindow.Call(uintptr(hwnd))
 	return r != 0
+}
+
+// styleViewer titles the viewer's window and keeps it above other windows, or not.
+// It reports whether the window was there.
+func styleViewer(pid int, title string, onTop bool) (found bool) {
+	after := ^uintptr(1) // HWND_NOTOPMOST (-2)
+	if onTop {
+		after = ^uintptr(0) // HWND_TOPMOST (-1)
+	}
+	text, _ := syscall.UTF16PtrFromString(title)
+	for _, w := range listWindows() {
+		if int(w.pid) == pid {
+			procSetWindowTextW.Call(uintptr(w.HWND), uintptr(unsafe.Pointer(text)))
+			procSetWindowPos.Call(uintptr(w.HWND), after, 0, 0, 0, 0, 0x1|0x2|0x10) // SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+			found = true
+		}
+	}
+	return found
 }
 
 func windowMinimized(hwnd int64) bool {
@@ -109,7 +129,7 @@ func enumWindow(hwnd, _ uintptr) uintptr {
 	if pid == selfPID {
 		return 1
 	}
-	enumOut = append(enumOut, Window{HWND: int64(hwnd), Title: syscall.UTF16ToString(buf), App: processName(pid)})
+	enumOut = append(enumOut, Window{HWND: int64(hwnd), Title: syscall.UTF16ToString(buf), App: processName(pid), pid: pid})
 	return 1
 }
 
