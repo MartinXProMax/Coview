@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 )
 
 // findExe returns the first existing candidate, relative to CoView.exe's folder:
@@ -159,10 +160,16 @@ func (p *proc) kill() {
 }
 
 func startLogged(cmd *exec.Cmd, logPath, marker string) (*proc, error) {
-	f, err := os.Create(logPath)
+	// Append, so the log of a failed attempt survives the retry; start over once it gets big
+	flags := os.O_CREATE | os.O_WRONLY | os.O_APPEND
+	if fi, err := os.Stat(logPath); err == nil && fi.Size() > 4<<20 {
+		flags |= os.O_TRUNC
+	}
+	f, err := os.OpenFile(logPath, flags, 0o644)
 	if err != nil {
 		return nil, err
 	}
+	fmt.Fprintf(f, "\n===== %s %s =====\n", time.Now().Format("2006-01-02 15:04:05"), strings.Join(cmd.Args, " "))
 	p := &proc{cmd: cmd, done: make(chan struct{}), logFile: f}
 	if marker != "" {
 		p.marker = []byte(marker)

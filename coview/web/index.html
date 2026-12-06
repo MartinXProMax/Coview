@@ -187,7 +187,7 @@ async function refresh() {
   show('startBtn', canShare);
   show('stopBtn', mine || (share && v.isOwner));
   $('stopBtn').textContent = mine ? '停止共享' : '强制停止';
-  show('reopenBtn', share && !mine && share.ready && !v.viewer);
+  show('reopenBtn', share && !mine && share.ready && v.viewer !== 'watching');
   if (!canShare) show('picker', false);
 
   $('members').replaceChildren(...members.map((m) => {
