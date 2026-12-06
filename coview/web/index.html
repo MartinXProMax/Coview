@@ -87,8 +87,18 @@
   .field > span, .field-label { font-size: 13px; color: var(--text-2); font-weight: 500; }
   .field small { font-size: 12px; color: var(--text-3); }
   .field-label { display: flex; align-items: center; justify-content: space-between; height: 28px; }
-  .code-input { font-family: var(--mono); font-size: 18px !important; letter-spacing: .3em; }
-  .code-input::placeholder { font-family: inherit; font-size: 14px; letter-spacing: normal; }
+  /* Six digit cells: the owner's passcode and the join field. The join field is one real input laid invisibly over the cells,
+     so typing, paste, backspace and screen readers behave like any input. */
+  .digits { display: flex; gap: 6px; }
+  .digits > span { flex: 1; min-width: 0; height: 46px; display: grid; place-items: center; border-radius: 8px; background: var(--field);
+                   border: 1px solid var(--line-2); font: 600 22px var(--mono); color: var(--text); font-variant-numeric: tabular-nums;
+                   transition: border-color 150ms ease, box-shadow 150ms ease; }
+  .digits > span:nth-of-type(3) { margin-right: 6px; }
+  .otp { position: relative; }
+  .otp input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: text; }
+  .otp:focus-within > span.on { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-tint); }
+  .otp:focus-within > span.on:empty::after { content: ''; width: 2px; height: 22px; border-radius: 1px; background: var(--accent); animation: caret 1s steps(1) infinite; }
+  @keyframes caret { 50% { opacity: 0; } }
   .switch { appearance: none; flex: none; width: 36px; height: 20px; margin: 0; border-radius: 999px; background: var(--off); position: relative; cursor: pointer;
             transition: background-color 200ms ease; }
   .switch::before { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff;
@@ -209,9 +219,20 @@
   .side { border-left: 1px solid var(--line); background: var(--bg-1); overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 20px; }
   .side h3 { font-size: 12px; font-weight: 600; color: var(--text-3); margin-bottom: 8px; display: flex; gap: 6px; }
   .invite { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
-  .invite-code { display: flex; align-items: baseline; justify-content: space-between; }
-  .invite-code small, .invite small { color: var(--text-3); font-size: 12px; }
-  #passcode { font-family: var(--mono); font-size: 26px; font-weight: 600; letter-spacing: .1em; }
+  .invite small { display: block; color: var(--text-3); font-size: 12px; margin-bottom: 6px; }
+  #passcode > span { height: 42px; background: var(--surface-2); border-color: transparent; }
+  /* The invite folds away under its heading once friends are in */
+  .fold > summary { list-style: none; display: flex; align-items: center; justify-content: space-between; margin: -4px -6px 4px; padding: 4px 6px;
+                    border-radius: 6px; cursor: pointer; user-select: none; }
+  .fold > summary::-webkit-details-marker { display: none; }
+  .fold > summary h3 { margin: 0; }
+  .fold > summary .i { width: 14px; height: 14px; color: var(--text-3); transition: transform 200ms var(--ease-out); }
+  .fold[open] > summary .i { transform: rotate(180deg); }
+  .fold > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
+  @media (hover: hover) and (pointer: fine) { .fold > summary:hover { background: var(--surface-2); } .fold > summary:hover h3 { color: var(--text-2); } }
+  .fold { interpolate-size: allow-keywords; }
+  .fold::details-content { height: 0; overflow: clip; transition: height 220ms var(--ease-out), content-visibility 220ms allow-discrete; }
+  .fold[open]::details-content { height: auto; }
   .ips { display: flex; flex-wrap: wrap; gap: 6px; }
   .ip { font-family: var(--mono); font-size: 12px; line-height: 22px; padding: 0 8px; background: var(--surface-2); border-radius: 6px; color: var(--text-2); }
   /* Copy button: the label swaps with a short blur so it reads as one button changing, not two labels */
@@ -316,7 +337,8 @@
     .drawer, .app.settings-open .drawer { transition: none; }
     .toast, .toast:not(.show) { transform: none; transition: opacity 200ms ease; }
     dialog, dialog[open] { transform: none; }
-    .live-dot::after { animation: none; }
+    .live-dot::after, .otp > span::after { animation: none; }
+    .fold::details-content, .fold > summary .i { transition: none; }
   }
 
 </style>
@@ -334,6 +356,7 @@
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
   <symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
@@ -401,7 +424,8 @@
           </div>
           <label class="field"><span>房主地址</span><input id="joinAddr" placeholder="例如 192.168.1.20 或 100.64.0.3">
             <small>局域网 IP、Tailscale IP 或 MagicDNS 名称；整段邀请也能直接粘贴进来。</small></label>
-          <label class="field"><span>房间口令</span><input id="joinCode" class="code-input num" inputmode="numeric" maxlength="6" placeholder="6 位数字" autocomplete="off"></label>
+          <label class="field"><span>房间口令</span>
+            <span class="digits otp" id="joinCells"><input id="joinCode" inputmode="numeric" maxlength="6" autocomplete="off" spellcheck="false"><span></span><span></span><span></span><span></span><span></span><span></span></span></label>
           <button class="btn primary lg block" id="joinBtn">加入</button>
         </section>
       </div>
@@ -455,10 +479,10 @@
     </main>
 
     <aside class="side">
-      <section id="ownerInfo" class="hidden">
-        <h3>邀请朋友</h3>
+      <details id="ownerInfo" class="fold hidden" open>
+        <summary><h3>邀请朋友</h3><svg class="i"><use href="#i-chevron"/></svg></summary>
         <div class="invite">
-          <div class="invite-code"><small>口令</small><span id="passcode" class="num"></span></div>
+          <div><small>口令</small><div class="digits" id="passcode" role="img"></div></div>
           <div><small>地址（任选一个能连上的）</small><div class="ips" id="ips"></div></div>
           <button class="btn block swap" id="inviteBtn">
             <span><svg class="i"><use href="#i-copy"/></svg>复制邀请（地址和口令）</span>
@@ -466,7 +490,7 @@
           </button>
           <label class="row"><span>允许所有成员共享</span><input type="checkbox" role="switch" class="switch" id="allowAllToggle"></label>
         </div>
-      </section>
+      </details>
       <section>
         <h3>成员 <span class="num" id="memberCount2"></span></h3>
         <ul id="members" class="members"></ul>
@@ -605,11 +629,23 @@ for (const id of ['joinAddr', 'joinCode']) $(id).addEventListener('paste', (e) =
   e.preventDefault();
   $('joinAddr').value = inv.addr;
   $('joinCode').value = inv.code;
+  codeCells();
 });
+// The join code's cells mirror its input: digits only, the caret always at the end, the next cell lit
+function codeCells() {
+  const el = $('joinCode'), v = el.value.replace(/\D/g, '').slice(0, 6);
+  if (el.value !== v) el.value = v;
+  el.setSelectionRange(v.length, v.length);
+  $('joinCells').querySelectorAll('span').forEach((c, i) => { c.textContent = v[i] || ''; c.classList.toggle('on', i === Math.min(v.length, 5)); });
+}
+for (const ev of ['input', 'focus', 'click', 'keyup']) $('joinCode').addEventListener(ev, codeCells);
+codeCells();
 
 // Room
 let view = null;
 $('leaveBtn').onclick = () => act(() => mygo.call('CoView.LeaveRoom'));
+$('ownerInfo').open = localStorage.getItem('coview-invite') !== 'closed';
+$('ownerInfo').ontoggle = (e) => localStorage.setItem('coview-invite', e.target.open ? 'open' : 'closed');
 $('allowAllToggle').onchange = (e) => act(() => mygo.call('CoView.SetAllowAll', e.target.checked));
 $('inviteBtn').onclick = () => {
   const text = '来 CoView 一起看「' + view.room.name + '」\n地址：' + (view.localIps || []).join(' / ') + '\n口令：' + view.passcode +
@@ -827,7 +863,12 @@ async function refresh() {
   $('leaveBtn').lastChild.textContent = v.isOwner ? '关闭房间' : '离开房间';
   show('ownerInfo', v.isOwner);
   if (v.isOwner) {
-    $('passcode').textContent = (v.passcode || '').replace(/(\d{3})(?=\d)/, '$1 ');
+    const code = v.passcode || '';
+    if ($('passcode').dataset.code !== code) {
+      $('passcode').dataset.code = code;
+      $('passcode').setAttribute('aria-label', '口令 ' + code);
+      $('passcode').replaceChildren(...[...code].map((d) => Object.assign(document.createElement('span'), { textContent: d })));
+    }
     $('ips').replaceChildren(...(v.localIps || []).map((ip) => Object.assign(document.createElement('span'), { className: 'ip', textContent: ip })));
     $('allowAllToggle').checked = room.allowAll;
   }

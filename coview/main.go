@@ -16,6 +16,8 @@ import (
 	"github.com/egoist/mygo"
 )
 
+//go:generate go run ./winres
+
 //go:embed web
 var web embed.FS
 
