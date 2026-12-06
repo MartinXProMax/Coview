@@ -186,7 +186,8 @@ async function refresh() {
   else { line = who + ' 正在共享：' + share.title + (v.viewerNote ? '（多次重连失败，已停止）' : '（观看窗口已关闭）'); busy = false; }
   $('shareLine').textContent = line;
   show('spinner', busy);
-  $('statusLine').textContent = v.status || v.shareNote || (v.viewerNote && !mine ? '原因：' + v.viewerNote : '') || (busy ? '通常需要几秒钟' : '');
+  $('statusLine').textContent = v.status || v.shareNote || (v.viewerStats ? '画面：' + v.viewerStats : '') ||
+    (v.viewerNote && !mine ? '原因：' + v.viewerNote : '') || (busy ? '通常需要几秒钟' : '');
 
   const canShare = !share && (v.isOwner || room.allowAll);
   const sharingNow = mine && share.ready;
@@ -199,7 +200,7 @@ async function refresh() {
 
   $('members').replaceChildren(...members.map((m) => {
     const li = document.createElement('li');
-    li.textContent = m.name + (m.owner ? '（房主）' : '') + (m.id === room.you ? '（你）' : '') + (share && share.memberId === m.id ? '  · 共享中' : '');
+    li.textContent = m.name + (m.owner ? '（房主）' : '') + (m.id === room.you ? '（你）' : '') + (share && share.memberId === m.id ? '  · 共享中' : '') + (m.stats ? '  · ' + m.stats : '');
     if (v.isOwner && !m.owner) {
       const b = document.createElement('button');
       b.className = 'kick';

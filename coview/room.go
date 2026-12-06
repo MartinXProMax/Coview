@@ -27,6 +27,7 @@ type Member struct {
 	Addr  string `json:"addr"` // IP the owner saw; loopback means "same machine as the owner"
 	Cert  string `json:"cert"`
 	Owner bool   `json:"owner"`
+	Stats string `json:"stats,omitempty"` // how its viewer is doing, while it watches
 
 	token string
 	seen  time.Time
@@ -171,6 +172,7 @@ type roomRequest struct {
 	Cert     string `json:"cert"`
 	Action   string `json:"action"` // share: start | ready | title | stop
 	Title    string `json:"title"`
+	Stats    string `json:"stats"` // state: the caller's viewer stats, "" when not watching
 }
 
 // Handler serves the room API: POST /join, /state (also the heartbeat), /share, /leave.
@@ -199,6 +201,7 @@ func (r *Room) Handler() http.Handler {
 		json.NewEncoder(w).Encode(map[string]string{"token": m.token, "id": m.ID})
 	})
 	mux.HandleFunc("POST /state", r.withMember(func(m *Member, in roomRequest) (any, int, string) {
+		m.Stats = in.Stats
 		return r.state(m), 0, ""
 	}))
 	mux.HandleFunc("POST /share", r.withMember(func(m *Member, in roomRequest) (any, int, string) {

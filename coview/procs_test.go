@@ -20,7 +20,10 @@ func TestProcFailed(t *testing.T) {
 		<-p.done
 		return p
 	}
-	p := run(`echo "00:01 - Qt Info: COVIEW: stream started"; echo "00:02 - Qt Critical: COVIEW: error Connection terminated Error code: -1"; exit 1`)
+	p := run(`echo "00:01 - Qt Info: COVIEW: stream started"; echo "00:02 - SDL Info (0): COVIEW: stats fps=60 rtt=3 dropped=0.5 mbps=8.2"; echo "00:03 - Qt Critical: COVIEW: error Connection terminated Error code: -1"; exit 1`)
+	if st, _ := p.stats.Load().(stats); st.text != "60 帧/秒 · 延迟 3 ms · 8.2 Mbps · 丢帧 0.5%" {
+		t.Fatalf("stats %q", st.text)
+	}
 	if !p.marked.Load() || !p.failed() || p.why() != "Connection terminated Error code: -1" {
 		t.Fatalf("marked=%v failed=%v why=%q", p.marked.Load(), p.failed(), p.why())
 	}

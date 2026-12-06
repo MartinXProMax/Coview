@@ -43,6 +43,12 @@ func TestRoomShareLockAndHeartbeat(t *testing.T) {
 	if err := call("/share", roomRequest{Token: b, Action: "ready"}, &st); err != nil || !st.Share.Ready || len(st.Members) != 2 {
 		t.Fatalf("ready: %v %+v", err, st)
 	}
+	// A watching member's stats ride on its heartbeat, so the sharer can see them.
+	call("/state", roomRequest{Token: owner, Stats: "60 帧/秒"}, nil)
+	if err := call("/state", roomRequest{Token: b}, &st); err != nil || st.Members[0].Stats != "60 帧/秒" || st.Members[1].Stats != "" {
+		t.Fatalf("stats: %v %+v", err, st.Members)
+	}
+
 	// Switching windows renames the share but keeps it (same Seq), so viewers stay connected.
 	if err := call("/share", roomRequest{Token: owner, Action: "title", Title: "x"}, nil); err == nil {
 		t.Fatal("non-sharer renamed the share")

@@ -32,18 +32,19 @@ type Window struct {
 
 // View is everything the page shows. The page polls CoView.State.
 type View struct {
-	InRoom     bool       `json:"inRoom"`
-	IsOwner    bool       `json:"isOwner"`
-	Passcode   string     `json:"passcode"` // owner only
-	LocalIPs   []string   `json:"localIps"` // owner only: addresses members can type to join
-	Room       *RoomState `json:"room"`
-	Sharing    bool       `json:"sharing"`    // this CoView is the sharer
-	ShareNote  string     `json:"shareNote"`  // sharer only: a problem with the shared window
-	Viewer     string     `json:"viewer"`     // "", "connecting", "reconnecting" or "watching"
-	ViewerTry  int        `json:"viewerTry"`  // reconnect attempt, from 1, while reconnecting
-	ViewerNote string     `json:"viewerNote"` // why the viewer dropped, until it is watching again
-	Status     string     `json:"status"`
-	Hostname   string     `json:"hostname"`
+	InRoom      bool       `json:"inRoom"`
+	IsOwner     bool       `json:"isOwner"`
+	Passcode    string     `json:"passcode"` // owner only
+	LocalIPs    []string   `json:"localIps"` // owner only: addresses members can type to join
+	Room        *RoomState `json:"room"`
+	Sharing     bool       `json:"sharing"`     // this CoView is the sharer
+	ShareNote   string     `json:"shareNote"`   // sharer only: a problem with the shared window
+	Viewer      string     `json:"viewer"`      // "", "connecting", "reconnecting" or "watching"
+	ViewerTry   int        `json:"viewerTry"`   // reconnect attempt, from 1, while reconnecting
+	ViewerNote  string     `json:"viewerNote"`  // why the viewer dropped, until it is watching again
+	ViewerStats string     `json:"viewerStats"` // how the stream is doing, while watching
+	Status      string     `json:"status"`
+	Hostname    string     `json:"hostname"`
 }
 
 // Controller is the "CoView" service the page calls. It is a room member: it polls the room
@@ -97,7 +98,7 @@ func (c *Controller) State() View {
 	}
 	switch {
 	case c.viewer.running() && c.viewer.marked.Load():
-		v.Viewer = "watching"
+		v.Viewer, v.ViewerStats = "watching", c.viewer.liveStats()
 	case c.viewer.running() && c.viewerTry > 0, c.viewer.failed() && c.viewerTry < len(viewerRetry):
 		v.Viewer, v.ViewerTry, v.ViewerNote = "reconnecting", max(c.viewerTry, 1), c.viewerNote
 	case c.viewer.running():
@@ -318,13 +319,13 @@ func (c *Controller) ReopenViewer() {
 // tick polls the room and brings the local processes in line with it.
 func (c *Controller) tick() {
 	c.mu.Lock()
-	url, token, gen := c.roomURL, c.token, c.gen
+	url, token, gen, watching := c.roomURL, c.token, c.gen, c.viewer.liveStats()
 	c.mu.Unlock()
 	if token == "" {
 		return
 	}
 	var st RoomState
-	err := c.post(url, "/state", roomRequest{Token: token}, &st)
+	err := c.post(url, "/state", roomRequest{Token: token, Stats: watching}, &st)
 
 	c.mu.Lock()
 	defer c.mu.Unlock()

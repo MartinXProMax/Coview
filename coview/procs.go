@@ -141,10 +141,45 @@ type proc struct {
 	marked  atomic.Bool // the child logged its marker line (Moonlight: the stream is up)
 	marker  []byte
 	lastErr atomic.Value // string: the child's last "COVIEW: error" line, why it gave up
+	stats   atomic.Value // stats: the viewer's latest "COVIEW: stats" line
 	logFile *os.File
 }
 
-var errTag = []byte("COVIEW: error ")
+var (
+	errTag   = []byte("COVIEW: error ")
+	statsTag = []byte("COVIEW: stats ")
+)
+
+type stats struct {
+	text string // e.g. "60 帧/秒 · 延迟 3 ms · 8.5 Mbps · 丢帧 0.0%"
+	at   time.Time
+}
+
+// formatStats turns Moonlight's "fps=60 rtt=3 dropped=0.0 mbps=8.5" into a line for the page.
+func formatStats(kv string) string {
+	f := map[string]string{}
+	for _, field := range strings.Fields(kv) {
+		k, v, _ := strings.Cut(field, "=")
+		f[k] = v
+	}
+	parts := []string{f["fps"] + " 帧/秒"}
+	if f["rtt"] != "0" {
+		parts = append(parts, "延迟 "+f["rtt"]+" ms")
+	}
+	return strings.Join(append(parts, f["mbps"]+" Mbps", "丢帧 "+f["dropped"]+"%"), " · ")
+}
+
+// liveStats is the viewer's latest stats line, or "" when it has not sent one lately
+// (not watching, or the picture is not changing).
+func (p *proc) liveStats() string {
+	if !p.running() {
+		return ""
+	}
+	if st, ok := p.stats.Load().(stats); ok && time.Since(st.at) < 3*time.Second {
+		return st.text
+	}
+	return ""
+}
 
 // Write tees the child's output to its log file and watches for the marker and error lines.
 // shortcut: a line split across two writes is missed; fine while the child logs whole lines.
@@ -155,6 +190,10 @@ func (p *proc) Write(b []byte) (int, error) {
 	if i := bytes.Index(b, errTag); i >= 0 {
 		msg, _, _ := bytes.Cut(b[i+len(errTag):], []byte("\n"))
 		p.lastErr.Store(string(bytes.TrimSpace(msg)))
+	}
+	if i := bytes.LastIndex(b, statsTag); i >= 0 {
+		kv, _, _ := bytes.Cut(b[i+len(statsTag):], []byte("\n"))
+		p.stats.Store(stats{formatStats(string(kv)), time.Now()})
 	}
 	return p.logFile.Write(b)
 }
