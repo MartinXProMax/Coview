@@ -76,6 +76,14 @@ func (r *Room) AddOwner(name, cert string) (token string) {
 	return r.join(name, "127.0.0.1", cert, true).token
 }
 
+// Size reports the room's name and how many members are in it, for discovery answers.
+func (r *Room) Size() (name string, members int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.prune()
+	return r.name, len(r.members)
+}
+
 func (r *Room) SetAllowAll(v bool) {
 	r.mu.Lock()
 	r.allowAll = v

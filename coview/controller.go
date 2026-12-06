@@ -52,6 +52,7 @@ type Controller struct {
 	nick     string
 	room     *Room // set while we own the room
 	server   *http.Server
+	disco    net.PacketConn // answers room discovery while we own the room
 	roomURL  string
 	roomHost string // replaces loopback addresses of members on the owner's machine
 	token    string
@@ -110,6 +111,13 @@ func (c *Controller) CreateRoom(nick, name string, allowAll bool) error {
 	room := NewRoom(name, allowAll)
 	c.server = &http.Server{Handler: room.Handler(), ReadHeaderTimeout: 5 * time.Second}
 	go c.server.Serve(ln)
+	// Discovery is a convenience: if the UDP port is taken, members can still type the address.
+	if c.disco, err = net.ListenPacket("udp4", ":"+strconv.Itoa(RoomPort)); err == nil {
+		go serveDiscovery(c.disco, func() roomBeacon {
+			name, members := room.Size()
+			return roomBeacon{ID: c.id.UUID(), Name: name, Owner: nick, Members: members}
+		})
+	}
 	c.room, c.nick = room, nick
 	c.joined(room.AddOwner(nick, c.id.CertPEM), "127.0.0.1:"+strconv.Itoa(RoomPort))
 	return nil
@@ -158,11 +166,17 @@ func (c *Controller) leave(status string) {
 	if c.server != nil {
 		c.server.Shutdown(context.Background())
 	}
-	c.room, c.server, c.token, c.state, c.status = nil, nil, "", nil, status
+	if c.disco != nil {
+		c.disco.Close()
+	}
+	c.room, c.server, c.disco, c.token, c.state, c.status = nil, nil, nil, "", nil, status
 	c.gen++
 }
 
 func (c *Controller) ListWindows() []Window { return listWindows() }
+
+// FindRooms lists open rooms on the LAN, the tailnet and this PC.
+func (c *Controller) FindRooms() []FoundRoom { return discoverRooms(800 * time.Millisecond) }
 
 func (c *Controller) StartShare(hwnd int64, title string) error {
 	c.mu.Lock()

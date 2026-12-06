@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -89,5 +90,18 @@ func TestRoomKick(t *testing.T) {
 	}
 	if err := call("/join", roomRequest{Passcode: room.Passcode(), Name: "B", Cert: "cert-b"}, nil); err == nil {
 		t.Fatal("kicked member rejoined")
+	}
+}
+
+func TestDiscovery(t *testing.T) {
+	conn, err := net.ListenPacket("udp4", "127.0.0.1:47900")
+	if err != nil {
+		t.Skip("room port busy:", err)
+	}
+	defer conn.Close()
+	go serveDiscovery(conn, func() roomBeacon { return roomBeacon{ID: "x", Name: "电影夜", Owner: "A", Members: 2} })
+	rooms := discoverRooms(300 * time.Millisecond)
+	if len(rooms) != 1 || rooms[0].Name != "电影夜" || rooms[0].Addr != "127.0.0.1" || rooms[0].Via != "本机" {
+		t.Fatalf("found %+v", rooms)
 	}
 }

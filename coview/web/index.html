@@ -20,9 +20,9 @@
   .code { font-size: 22px; font-weight: bold; letter-spacing: 3px; }
   ul { list-style: none; padding: 0; margin: 0; }
   li { padding: 6px 0; border-bottom: 1px solid #8882; }
-  #windows li { cursor: pointer; }
+  #windows li, #found li.room { cursor: pointer; }
   button.kick { float: right; margin: -3px 0 0; padding: 2px 10px; }
-  #windows li:hover { background: #8882; }
+  #windows li:hover, #found li.room:hover { background: #8882; }
   .spinner { display: inline-block; width: 12px; height: 12px; margin-right: 6px; vertical-align: -1px;
              border: 2px solid #8886; border-top-color: #2f6fed; border-radius: 50%; animation: spin .8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
@@ -47,6 +47,8 @@
   </section>
   <section>
     <h2>加入房间</h2>
+    <label>附近的房间（点一下填入地址） <a href="#" onclick="scan(); return false">刷新</a></label>
+    <ul id="found"></ul>
     <label>房主地址（局域网 IP、Tailscale IP 或 MagicDNS 名称）</label>
     <input id="joinAddr" placeholder="例如：192.168.1.20 或 100.64.0.3">
     <label>房间口令</label>
@@ -114,9 +116,34 @@ async function openPicker() {
   show('picker', true);
 }
 
+function li(text, cls) {
+  const el = document.createElement('li');
+  el.textContent = text;
+  if (cls) el.className = cls;
+  return el;
+}
+
+async function scan() {
+  const ul = $('found');
+  const busy = li('正在查找局域网、Tailscale 和本机上的房间…', 'muted');
+  busy.prepend(Object.assign(document.createElement('span'), { className: 'spinner' }));
+  ul.replaceChildren(busy);
+  let rooms = [];
+  try { rooms = (await mygo.call('CoView.FindRooms')) || []; } catch (e) {}
+  ul.replaceChildren(...rooms.map((r) => {
+    const el = li(r.name + '  —  房主 ' + r.owner + '，' + r.members + ' 人 · ' + r.via, 'room');
+    el.onclick = () => { $('joinAddr').value = r.addr; $('joinCode').focus(); };
+    return el;
+  }));
+  if (!rooms.length) ul.replaceChildren(li('没找到房间。确认朋友已经创建房间，或在下面直接输入地址。', 'muted'));
+}
+
+let wasInRoom = false;
 async function refresh() {
   let v;
   try { v = await mygo.call('CoView.State'); } catch (e) { return; }
+  if (wasInRoom && !v.inRoom) scan();
+  wasInRoom = v.inRoom;
   if (!$('nick').value && v.hostname) $('nick').value = v.hostname;
   show('lobby', !v.inRoom);
   show('inroom', v.inRoom);
@@ -178,6 +205,7 @@ async function refresh() {
 }
 
 refresh();
+scan();
 setInterval(refresh, 500);
 </script>
 </body>

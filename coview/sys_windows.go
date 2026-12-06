@@ -28,10 +28,10 @@ func hideConsole(cmd *exec.Cmd) {
 
 // The callback is made once: Go never frees callbacks, and there is a limit on how many exist.
 var (
-	enumMu   sync.Mutex
-	enumOut  []Window
-	enumCB   = syscall.NewCallback(enumWindow)
-	selfPID  = uint32(os.Getpid())
+	enumMu  sync.Mutex
+	enumOut []Window
+	enumCB  = syscall.NewCallback(enumWindow)
+	selfPID = uint32(os.Getpid())
 )
 
 // listWindows returns the top-level windows a user would recognize in Alt+Tab.
