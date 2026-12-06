@@ -217,6 +217,16 @@ func (c *Controller) StopShare() error {
 	return err
 }
 
+// Kick removes a member from our room (owner only).
+func (c *Controller) Kick(id string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.room == nil {
+		return errors.New("只有房主可以移出成员")
+	}
+	return c.room.Kick(id)
+}
+
 func (c *Controller) SetAllowAll(v bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -246,6 +256,11 @@ func (c *Controller) tick() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.gen != gen {
+		return
+	}
+	var re *roomError
+	if errors.As(err, &re) && re.code == http.StatusUnauthorized {
+		c.leave(re.msg) // kicked, or dropped after a long outage: no point retrying
 		return
 	}
 	if err != nil {
@@ -327,6 +342,14 @@ func certsOf(members []Member) string {
 	return b.String()
 }
 
+// roomError is a refusal from the room service (as opposed to not reaching it).
+type roomError struct {
+	code int
+	msg  string
+}
+
+func (e *roomError) Error() string { return e.msg }
+
 // post sends a room request and decodes the JSON answer into out (if not nil).
 func (c *Controller) post(base, path string, in roomRequest, out any) error {
 	body, _ := json.Marshal(in)
@@ -337,7 +360,7 @@ func (c *Controller) post(base, path string, in roomRequest, out any) error {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return errors.New(strings.TrimSpace(string(msg)))
+		return &roomError{resp.StatusCode, strings.TrimSpace(string(msg))}
 	}
 	if out == nil {
 		return nil

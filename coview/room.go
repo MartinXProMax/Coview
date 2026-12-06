@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"net"
@@ -57,12 +58,13 @@ type Room struct {
 	members  []*Member
 	share    *Share
 	seq      int
+	banned   map[string]bool // certs and tokens of kicked members (disjoint strings, so one set)
 	now      func() time.Time
 }
 
 func NewRoom(name string, allowAll bool) *Room {
 	n, _ := rand.Int(rand.Reader, big.NewInt(1000000))
-	return &Room{name: name, passcode: fmt.Sprintf("%06d", n.Int64()), allowAll: allowAll, now: time.Now}
+	return &Room{name: name, passcode: fmt.Sprintf("%06d", n.Int64()), allowAll: allowAll, banned: map[string]bool{}, now: time.Now}
 }
 
 func (r *Room) Passcode() string { return r.passcode }
@@ -85,6 +87,26 @@ func (r *Room) ForceStop() {
 	r.mu.Lock()
 	r.share = nil
 	r.mu.Unlock()
+}
+
+// Kick removes a member (owner action) and keeps it from rejoining with the same identity.
+// shortcut: a kicked member's viewer is closed by its own CoView, not forced by the sharer's host;
+// fine among friends, upgrade to ending its Sunshine session if CoView is used with strangers.
+func (r *Room) Kick(id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, m := range r.members {
+		if m.ID == id {
+			if m.Owner {
+				return errors.New("不能移出房主")
+			}
+			r.banned[m.Cert], r.banned[m.token] = true, true
+			m.seen = time.Time{}
+			r.prune()
+			return nil
+		}
+	}
+	return errors.New("这个成员已经不在房间里")
 }
 
 func randomHex(n int) string {
@@ -159,6 +181,11 @@ func (r *Room) Handler() http.Handler {
 		}
 		host, _, _ := net.SplitHostPort(req.RemoteAddr)
 		r.mu.Lock()
+		if r.banned[in.Cert] {
+			r.mu.Unlock()
+			http.Error(w, "你已被房主移出这个房间", http.StatusForbidden)
+			return
+		}
 		m := r.join(in.Name, host, in.Cert, false)
 		r.mu.Unlock()
 		json.NewEncoder(w).Encode(map[string]string{"token": m.token, "id": m.ID})
@@ -213,7 +240,11 @@ func (r *Room) withMember(f func(m *Member, in roomRequest) (any, int, string)) 
 		r.prune()
 		m := r.byToken(in.Token)
 		if m == nil {
-			http.Error(w, "不在房间里", http.StatusUnauthorized)
+			msg := "你已不在房间里（掉线太久）"
+			if r.banned[in.Token] {
+				msg = "你被房主移出了房间"
+			}
+			http.Error(w, msg, http.StatusUnauthorized)
 			return
 		}
 		m.seen = r.now()

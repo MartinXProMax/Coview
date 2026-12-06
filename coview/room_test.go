@@ -56,3 +56,38 @@ func TestRoomShareLockAndHeartbeat(t *testing.T) {
 		t.Fatal("dropped member still accepted")
 	}
 }
+
+func TestRoomKick(t *testing.T) {
+	room := NewRoom("test", true)
+	srv := httptest.NewServer(room.Handler())
+	defer srv.Close()
+	c := &Controller{}
+	call := func(path string, in roomRequest, out any) error { return c.post(srv.URL, path, in, out) }
+
+	owner := room.AddOwner("A", "cert-a")
+	var b struct{ Token, ID string }
+	if err := call("/join", roomRequest{Passcode: room.Passcode(), Name: "B", Cert: "cert-b"}, &b); err != nil {
+		t.Fatal(err)
+	}
+	if err := call("/share", roomRequest{Token: b.Token, Action: "start"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	var st RoomState
+	call("/state", roomRequest{Token: owner}, &st)
+	if err := room.Kick(st.You); err == nil {
+		t.Fatal("kicked the owner")
+	}
+	if err := room.Kick(b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := call("/state", roomRequest{Token: owner}, &st); err != nil || st.Share != nil || len(st.Members) != 1 {
+		t.Fatalf("kicked sharer still in room: %v %+v", err, st)
+	}
+	err := call("/state", roomRequest{Token: b.Token}, nil)
+	if re, ok := err.(*roomError); !ok || re.code != 401 || re.msg != "你被房主移出了房间" {
+		t.Fatalf("kicked member poll: %v", err)
+	}
+	if err := call("/join", roomRequest{Passcode: room.Passcode(), Name: "B", Cert: "cert-b"}, nil); err == nil {
+		t.Fatal("kicked member rejoined")
+	}
+}

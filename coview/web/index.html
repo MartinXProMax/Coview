@@ -21,6 +21,7 @@
   ul { list-style: none; padding: 0; margin: 0; }
   li { padding: 6px 0; border-bottom: 1px solid #8882; }
   #windows li { cursor: pointer; }
+  button.kick { float: right; margin: -3px 0 0; padding: 2px 10px; }
   #windows li:hover { background: #8882; }
   .spinner { display: inline-block; width: 12px; height: 12px; margin-right: 6px; vertical-align: -1px;
              border: 2px solid #8886; border-top-color: #2f6fed; border-radius: 50%; animation: spin .8s linear infinite; }
@@ -165,6 +166,13 @@ async function refresh() {
   $('members').replaceChildren(...members.map((m) => {
     const li = document.createElement('li');
     li.textContent = m.name + (m.owner ? '（房主）' : '') + (m.id === room.you ? '（你）' : '') + (share && share.memberId === m.id ? '  · 共享中' : '');
+    if (v.isOwner && !m.owner) {
+      const b = document.createElement('button');
+      b.className = 'kick';
+      b.textContent = '移出';
+      b.onclick = () => confirm('把 ' + m.name + ' 移出房间？移出后 TA 不能再用口令加入。') && act(() => mygo.call('CoView.Kick', m.id));
+      li.append(b);
+    }
     return li;
   }));
 }
