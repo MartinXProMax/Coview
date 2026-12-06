@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+
+	"github.com/egoist/mygo"
 )
 
 // sunshineHTTP is Sunshine's default GameStream HTTP port; the share is "ready" once it answers.
@@ -29,7 +33,9 @@ type Window struct {
 	HWND  int64  `json:"hwnd"`
 	Title string `json:"title"`
 	App   string `json:"app"`
+	Icon  string `json:"icon,omitempty"` // the program's icon as a data URL, in the window picker
 	pid   uint32
+	path  string // the program's file
 }
 
 // View is everything the page shows. The page polls CoView.State.
@@ -50,6 +56,9 @@ type View struct {
 	Playback    Playback   `json:"playback"`
 	Status      string     `json:"status"`
 	Hostname    string     `json:"hostname"`
+	Nick        string     `json:"nick"`       // the name last used in a room
+	JoinAddr    string     `json:"joinAddr"`   // the room address that last worked
+	LastWindow  *Window    `json:"lastWindow"` // the window last shared, while it is open and nobody shares
 }
 
 // Controller is the "CoView" service the page calls. It is a room member: it polls the room
@@ -85,6 +94,9 @@ type Controller struct {
 	firewallOnce sync.Once // asked Windows to let other PCs in, see openFirewall
 	hostname     string
 	httpClient   http.Client
+	prefs        Prefs            // also in prefs.json
+	alert        func(msg string) // tells the user of news in the room while CoView is in the background
+	icons        sync.Map         // program file -> icon data URL, for the window picker
 }
 
 func NewController(dataDir string, id Identity) *Controller {
@@ -92,6 +104,7 @@ func NewController(dataDir string, id Identity) *Controller {
 	c.hostname, _ = os.Hostname()
 	c.volume = readVolume(dataDir)
 	c.playback = readPlayback(dataDir)
+	c.prefs = readPrefs(dataDir)
 	c.place = make(chan struct{}, 1)
 	go c.placer()
 	go func() {
@@ -106,7 +119,11 @@ func (c *Controller) State() View {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	v := View{InRoom: c.token != "", IsOwner: c.room != nil, Room: c.state, Status: c.status, Hostname: c.hostname,
-		Sharing: c.host.running(), Volume: c.volume, OnTop: c.onTop, Playback: c.playback}
+		Sharing: c.host.running(), Volume: c.volume, OnTop: c.onTop, Playback: c.playback,
+		Nick: c.prefs.Nick, JoinAddr: c.prefs.JoinAddr}
+	if c.state != nil && c.state.Share == nil {
+		v.LastWindow = lastWindow(listWindows(), c.prefs.ShareApp, c.prefs.ShareTitle)
+	}
 	if v.Sharing && windowMinimized(c.shareHWND) {
 		// Windows stops drawing minimized windows, so capture gets no new frames
 		v.ShareNote = "共享的窗口被最小化了，大家看到的是静止画面。把它还原就好，放在其他窗口后面也没关系。"
@@ -148,15 +165,25 @@ func (c *Controller) CreateRoom(nick, name string, allowAll bool) error {
 		})
 	}
 	c.room, c.nick = room, nick
+	c.remember(func(p *Prefs) { p.Nick = nick })
 	c.joined(room.AddOwner(nick, c.id.CertPEM), "127.0.0.1:"+strconv.Itoa(RoomPort))
 	return nil
 }
 
+// JoinRoom joins the room at addr, which may list several addresses of the owner, as an invite
+// does (LAN and Tailscale); the first that answers is used.
 func (c *Controller) JoinRoom(addr, passcode, nick string) error {
-	addr = strings.TrimSpace(addr)
-	if _, _, err := net.SplitHostPort(addr); err != nil {
-		addr = net.JoinHostPort(strings.Trim(addr, "[]"), strconv.Itoa(RoomPort))
+	var addrs []string
+	for _, a := range strings.FieldsFunc(addr, func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune("/,，、", r) }) {
+		if _, _, err := net.SplitHostPort(a); err != nil {
+			a = net.JoinHostPort(strings.Trim(a, "[]"), strconv.Itoa(RoomPort))
+		}
+		addrs = append(addrs, a)
 	}
+	if len(addrs) == 0 {
+		return errors.New("请填写房主地址")
+	}
+	addr = firstAnswering(addrs)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.token != "" {
@@ -167,8 +194,50 @@ func (c *Controller) JoinRoom(addr, passcode, nick string) error {
 		return err
 	}
 	c.nick = nick
+	c.remember(func(p *Prefs) { p.Nick, p.JoinAddr = nick, strings.TrimSuffix(addr, ":"+strconv.Itoa(RoomPort)) })
 	c.joined(out.Token, addr)
 	return nil
+}
+
+// firstAnswering returns the first of addrs that accepts a connection, trying them all at once,
+// or addrs[0] if none does, so that joining it explains why.
+func firstAnswering(addrs []string) string {
+	if len(addrs) == 1 {
+		return addrs[0]
+	}
+	ok := make(chan string, len(addrs))
+	for _, a := range addrs {
+		go func() {
+			conn, err := net.DialTimeout("tcp", a, 1500*time.Millisecond)
+			if err != nil {
+				a = ""
+			} else {
+				conn.Close()
+			}
+			ok <- a
+		}()
+	}
+	for range addrs {
+		if a := <-ok; a != "" {
+			return a
+		}
+	}
+	return addrs[0]
+}
+
+// remember changes and saves the prefs. Call with c.mu held.
+func (c *Controller) remember(change func(*Prefs)) {
+	change(&c.prefs)
+	writePrefs(c.dataDir, c.prefs) // only a convenience: not worth failing over
+}
+
+// rememberShare notes the program of the window shared, for "share the last window". Call with c.mu held.
+func (c *Controller) rememberShare(hwnd int64, title string) {
+	for _, w := range listWindows() {
+		if w.HWND == hwnd {
+			c.remember(func(p *Prefs) { p.ShareApp, p.ShareTitle = w.App, title })
+		}
+	}
 }
 
 // joined records membership. Call with c.mu held.
@@ -202,7 +271,46 @@ func (c *Controller) leave(status string) {
 	c.gen++
 }
 
-func (c *Controller) ListWindows() []Window { return listWindows() }
+// ListWindows lists the windows the user can share, with their programs' icons.
+func (c *Controller) ListWindows() []Window {
+	ws := listWindows()
+	for i := range ws {
+		ws[i].Icon = c.icon(ws[i].path)
+	}
+	return ws
+}
+
+// icon is the icon of the program file as a data URL, or "" if it has none.
+func (c *Controller) icon(path string) string {
+	if path == "" {
+		return ""
+	}
+	if s, ok := c.icons.Load(path); ok {
+		return s.(string)
+	}
+	s := ""
+	if png, err := mygo.Shell.FileIcon(path, 32); err == nil {
+		s = "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)
+	}
+	c.icons.Store(path, s)
+	return s
+}
+
+// CopyText puts text on the clipboard (the room invite).
+func (c *Controller) CopyText(text string) { mygo.Clipboard.WriteText(text) }
+
+// closeWarning says what closing CoView would end for others, or "" if nothing.
+func (c *Controller) closeWarning() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch {
+	case c.room != nil:
+		return "你是房主，关闭 CoView 会解散房间，所有人都会断开。"
+	case c.host.running():
+		return "你正在共享，关闭 CoView 会停止共享，大家都看不到了。"
+	}
+	return ""
+}
 
 // FindRooms lists open rooms on the LAN, the tailnet and this PC.
 func (c *Controller) FindRooms() []FoundRoom { return discoverRooms(800 * time.Millisecond) }
@@ -226,6 +334,7 @@ func (c *Controller) StartShare(hwnd int64, title string) error {
 		return err
 	}
 	c.host, c.shareHWND, c.trusted, c.status = host, hwnd, certsOf(st.Members), ""
+	c.rememberShare(hwnd, title)
 	go c.announceWhenReady(host, c.roomURL, c.token)
 	return nil
 }
@@ -266,6 +375,7 @@ func (c *Controller) SwitchShare(hwnd int64, title string) error {
 		return err
 	}
 	c.shareHWND = hwnd
+	c.rememberShare(hwnd, title)
 	var st RoomState
 	if err := c.post(c.roomURL, "/share", roomRequest{Token: c.token, Action: "title", Title: title}, &st); err != nil {
 		return err
@@ -386,10 +496,11 @@ func (c *Controller) placer() {
 	}
 }
 
-// setMainWindow tells the controller which window the viewer plays inside.
-func (c *Controller) setMainWindow(hwnd uintptr) {
+// setMainWindow tells the controller which window the viewer plays inside, and how to tell the
+// user of news in the room. alert is called without c.mu, as it may wait for the UI thread.
+func (c *Controller) setMainWindow(hwnd uintptr, alert func(msg string)) {
 	c.mu.Lock()
-	c.mainHWND = hwnd
+	c.mainHWND, c.alert = hwnd, alert
 	c.mu.Unlock()
 	c.kick()
 }
@@ -507,6 +618,9 @@ func (c *Controller) tick() {
 		}
 		return
 	}
+	if msgs := news(c.state, &st); len(msgs) > 0 && c.alert != nil {
+		go c.alert(strings.Join(msgs, "\n"))
+	}
 	c.lastOK, c.state = time.Now(), &st
 	if c.reconcile() {
 		go c.post(url, "/share", roomRequest{Token: token, Action: "ready"}, nil)
@@ -561,15 +675,40 @@ func (c *Controller) reconcile() (announceReady bool) {
 		c.viewerSeq = sh.Seq // set even on failure, so a broken viewer is not relaunched every second
 		c.startViewer(sh)
 	}
-	who := "?"
-	for _, m := range c.state.Members {
-		if m.ID == sh.MemberID {
-			who = m.Name
-		}
-	}
-	c.viewerTitle = "CoView · 正在看 " + who + " 的共享：" + sh.Title
+	c.viewerTitle = "CoView · 正在看 " + memberName(c.state, sh.MemberID) + " 的共享：" + sh.Title
 	c.kick()
 	return false
+}
+
+func memberName(st *RoomState, id string) string {
+	for _, m := range st.Members {
+		if m.ID == id {
+			return m.Name
+		}
+	}
+	return "?"
+}
+
+// news lists what happened in the room between two polls that the user wants to hear of while
+// CoView is in the background: someone joined, someone started sharing.
+func news(prev, cur *RoomState) []string {
+	if prev == nil {
+		return nil // just joined: everyone there is not news
+	}
+	known := map[string]bool{}
+	for _, m := range prev.Members {
+		known[m.ID] = true
+	}
+	var out []string
+	for _, m := range cur.Members {
+		if !known[m.ID] && m.ID != cur.You {
+			out = append(out, m.Name+" 加入了房间")
+		}
+	}
+	if sh := cur.Share; sh != nil && sh.MemberID != cur.You && (prev.Share == nil || prev.Share.Seq != sh.Seq) {
+		out = append(out, memberName(cur, sh.MemberID)+" 开始共享："+sh.Title)
+	}
+	return out
 }
 
 func certsOf(members []Member) string {

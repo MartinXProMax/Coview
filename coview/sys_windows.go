@@ -206,11 +206,16 @@ func enumWindow(hwnd, _ uintptr) uintptr {
 	if pid == selfPID {
 		return 1
 	}
-	enumOut = append(enumOut, Window{HWND: int64(hwnd), Title: syscall.UTF16ToString(buf), App: processName(pid), pid: pid})
+	w := Window{HWND: int64(hwnd), Title: syscall.UTF16ToString(buf), pid: pid, path: processPath(pid)}
+	if w.path != "" {
+		w.App = filepath.Base(w.path)
+	}
+	enumOut = append(enumOut, w)
 	return 1
 }
 
-func processName(pid uint32) string {
+// processPath is the program file of process pid, or "" if Windows won't tell.
+func processPath(pid uint32) string {
 	h, err := syscall.OpenProcess(0x1000, false, pid) // PROCESS_QUERY_LIMITED_INFORMATION
 	if err != nil {
 		return ""
@@ -221,5 +226,5 @@ func processName(pid uint32) string {
 	if r, _, _ := procQueryFullImageName.Call(uintptr(h), 0, uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size))); r == 0 {
 		return ""
 	}
-	return filepath.Base(syscall.UTF16ToString(buf[:size]))
+	return syscall.UTF16ToString(buf[:size])
 }

@@ -46,9 +46,41 @@ func main() {
 			}()
 			return
 		}
-		w := mygo.NewWindow(mygo.WindowOptions{Title: "CoView", URL: "/", Width: 880, Height: 760, MinWidth: 420, MinHeight: 520})
-		ctrl.setMainWindow(w.NativeHandle())
-		w.OnClose(func(*mygo.CloseEvent) { ctrl.endViewer() })
+		// StateKey remembers where the window was; one key per data folder, so test instances keep their own
+		w := mygo.NewWindow(mygo.WindowOptions{Title: "CoView", URL: "/", Width: 880, Height: 760, MinWidth: 420, MinHeight: 520,
+			StateKey: "main-" + filepath.Base(*dataDir)})
+		ctrl.setMainWindow(w.NativeHandle(), func(msg string) {
+			if w.IsFocused() {
+				return
+			}
+			w.FlashFrame(true) // until the user brings CoView to the front
+			if mygo.NotificationsSupported() {
+				n := mygo.NewNotification(mygo.NotificationOptions{Title: "CoView", Body: msg})
+				n.OnClick(func() {
+					if w.IsMinimized() {
+						w.Restore()
+					}
+					w.Focus()
+				})
+				n.Show()
+			}
+		})
+		confirmed := false
+		w.OnClose(func(e *mygo.CloseEvent) {
+			if msg := ctrl.closeWarning(); msg != "" && !confirmed {
+				e.PreventDefault()
+				go func() {
+					r, _ := mygo.Dialog.Message(mygo.MessageOptions{Parent: w, Type: mygo.MessageWarning, Title: "CoView",
+						Message: msg, Detail: "确定要关闭吗？", Buttons: []string{"关闭", "取消"}, DefaultButton: 1, CancelButton: 1})
+					if r.Button == 0 {
+						confirmed = true // set before Close posts to the UI thread, which reads it there
+						w.Close()
+					}
+				}()
+				return
+			}
+			ctrl.endViewer()
+		})
 	})
 	err = mygo.App.Run()
 	ctrl.LeaveRoom() // never leave Sunshine or Moonlight running behind us

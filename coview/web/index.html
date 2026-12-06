@@ -32,6 +32,15 @@
            display: flex; align-items: center; justify-content: center; }
   #stage:fullscreen { max-height: none; width: 100vw; height: 100vh; margin: 0; }
   .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
+  #windows img { width: 20px; height: 20px; vertical-align: -5px; margin-right: 8px; }
+  #lastBtn { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #presets button.on { outline: 2px solid #2f6fed; }
+  /* 专注观看: just the picture and its buttons, filling the window */
+  body.focus { padding: 0; }
+  body.focus h1, body.focus #error:empty, body.focus #inroom > section:not(#stageBox), body.focus > section { display: none; }
+  body.focus #stageBox { display: flex; flex-direction: column; height: 100vh; box-sizing: border-box; margin: 0;
+                         border: 0; border-radius: 0; padding: 0 10px 10px; }
+  body.focus #stage { flex: 1; min-height: 0; max-height: none; aspect-ratio: auto; }
 </style>
 </head>
 <body>
@@ -55,7 +64,7 @@
     <h2>加入房间</h2>
     <label>附近的房间（点一下填入地址） <a href="#" onclick="scan(); return false">刷新</a></label>
     <ul id="found"></ul>
-    <label>房主地址（局域网 IP、Tailscale IP 或 MagicDNS 名称）</label>
+    <label>房主地址（局域网 IP、Tailscale IP 或 MagicDNS 名称；也可以把房主发来的整段邀请粘贴到这里）</label>
     <input id="joinAddr" placeholder="例如：192.168.1.20 或 100.64.0.3">
     <label>房间口令</label>
     <input id="joinCode" placeholder="6 位数字">
@@ -66,9 +75,14 @@
 <div id="inroom" class="hidden">
   <section id="stageBox" class="hidden">
     <div id="stage">正在打开画面…</div>
-    <button onclick="$('stage').requestFullscreen()">全屏（按 Esc 退出）</button>
-    <button onclick="act(() => mygo.call('CoView.SetEmbed', false))">弹出为独立窗口</button>
-    <button onclick="act(() => mygo.call('CoView.CloseViewer'))">关闭画面</button>
+    <div>
+      <button onclick="toggleFullscreen()">全屏</button>
+      <button class="muteBtn" onclick="toggleMute()">静音</button>
+      <button id="focusBtn" onclick="setFocus(!document.body.classList.contains('focus'))">专注观看</button>
+      <button onclick="act(() => mygo.call('CoView.SetEmbed', false))">弹出为独立窗口</button>
+      <button onclick="act(() => mygo.call('CoView.CloseViewer'))">关闭画面</button>
+      <span class="muted">快捷键：F 全屏（Esc 退出）· M 静音 · ↑↓ 音量</span>
+    </div>
   </section>
   <section>
     <h2 id="roomTitle"></h2>
@@ -76,6 +90,7 @@
       <div class="muted">把地址和口令发给朋友：</div>
       <div class="code" id="passcode"></div>
       <div id="ips" class="muted"></div>
+      <button id="inviteBtn" onclick="copyInvite()">复制邀请（地址和口令）</button>
       <label><input type="checkbox" id="allowAllToggle" onchange="act(() => mygo.call('CoView.SetAllowAll', this.checked))"> 允许所有成员共享</label>
     </div>
     <button onclick="act(() => mygo.call('CoView.LeaveRoom'))" id="leaveBtn">离开房间</button>
@@ -86,14 +101,16 @@
     <div><span id="spinner" class="spinner hidden"></span><span id="shareLine"></span></div>
     <div id="statusLine" class="muted"></div>
     <button class="primary hidden" id="startBtn" onclick="openPicker('CoView.StartShare')">开始共享</button>
+    <button class="hidden" id="lastBtn" onclick="shareLast()"></button>
     <button class="hidden" id="switchBtn" onclick="openPicker('CoView.SwitchShare')">换一个窗口</button>
     <button class="hidden" id="stopBtn" onclick="act(() => mygo.call('CoView.StopShare'))">停止共享</button>
     <button class="hidden" id="reopenBtn" onclick="act(() => mygo.call('CoView.ReopenViewer'))">重新打开观看窗口</button>
     <div id="viewerControls" class="hidden">
       <button class="hidden" id="embedBtn" onclick="act(() => mygo.call('CoView.SetEmbed', true))">放回主界面</button>
       <label>观看音量 <span id="volumeText"></span>
-        <input type="range" id="volume" min="0" max="100" oninput="$('volumeText').textContent = this.value" onchange="act(() => mygo.call('CoView.SetVolume', +this.value))">
+        <input type="range" id="volume" min="0" max="100" oninput="$('volumeText').textContent = this.value" onchange="setVolume(+this.value)">
       </label>
+      <button class="muteBtn" onclick="toggleMute()">静音</button>
       <label id="onTopLabel"><input type="checkbox" id="onTop" onchange="act(() => mygo.call('CoView.SetOnTop', this.checked))"> 观看窗口保持在最上层</label>
     </div>
   </section>
@@ -113,9 +130,15 @@
 </div>
 
 <section>
+  <h2>播放设置</h2>
+  <div class="muted">只影响你自己看到的画面，共享者会给每位观众单独编码。观看中修改会自动重新打开观看窗口。</div>
+  <div id="presets">
+    <button data-preset="720,30">流畅（720p 30 帧）</button>
+    <button data-preset="1080,60">均衡（1080p 60 帧）</button>
+    <button data-preset="1440,60">清晰（1440p 60 帧）</button>
+  </div>
   <details>
-    <summary>播放设置</summary>
-    <div class="muted">只影响你自己看到的画面，共享者会给每位观众单独编码。观看中修改会自动重新打开观看窗口。</div>
+    <summary style="margin-top: 12px">详细设置</summary>
     <div class="grid">
       <label>分辨率
         <select id="pb-resolution"><option value="720">720p</option><option value="1080">1080p</option><option value="1440">1440p</option><option value="4K">4K</option></select></label>
@@ -158,7 +181,8 @@ async function openPicker(method) {
   const ul = $('windows');
   ul.replaceChildren(...(list || []).map((w) => {
     const li = document.createElement('li');
-    li.textContent = w.title + (w.app ? '  —  ' + w.app : '');
+    if (w.icon) li.append(Object.assign(document.createElement('img'), { src: w.icon, alt: '' }));
+    li.append(w.title + (w.app ? '  —  ' + w.app : ''));
     li.onclick = () => { show('picker', false); act(() => mygo.call(pickFor, w.hwnd, w.title)); };
     return li;
   }));
@@ -196,12 +220,93 @@ function showPlayback(pb) {
     if (el.type === 'checkbox') el.checked = pb[k]; else el.value = String(pb[k]);
   }
   pbShown = true;
+  markPreset();
 }
-for (const k of pbFields) {
-  $('pb-' + k).onchange = () => act(() => mygo.call('CoView.SetPlayback', Object.fromEntries(pbFields.map((f) => {
+function savePlayback() {
+  markPreset();
+  act(() => mygo.call('CoView.SetPlayback', Object.fromEntries(pbFields.map((f) => {
     const el = $('pb-' + f);
     return [f, el.type === 'checkbox' ? el.checked : f === 'fps' || f === 'bitrateMbps' ? +el.value : el.value];
   }))));
+}
+for (const k of pbFields) $('pb-' + k).onchange = savePlayback;
+// A preset sets resolution and frame rate, with the bitrate Moonlight picks for them; the rest stays
+const presets = [...document.querySelectorAll('#presets button')];
+function markPreset() {
+  const now = val('pb-resolution') + ',' + val('pb-fps');
+  for (const b of presets) b.classList.toggle('on', b.dataset.preset === now && val('pb-bitrateMbps') === '0');
+}
+for (const b of presets) b.onclick = () => {
+  [$('pb-resolution').value, $('pb-fps').value] = b.dataset.preset.split(',');
+  $('pb-bitrateMbps').value = '0';
+  savePlayback();
+};
+
+// Watching: full screen, mute and volume, by button or key (F, M, arrows); keys typed in a field stay there
+function toggleFullscreen() {
+  if (document.fullscreenElement) document.exitFullscreen(); else $('stage').requestFullscreen();
+}
+// shortcut: CoView does not save the level before muting, so unmuting after a restart goes to 100
+let beforeMute = 100;
+function toggleMute() {
+  const vol = +$('volume').value;
+  if (vol > 0) beforeMute = vol;
+  setVolume(vol > 0 ? 0 : beforeMute);
+}
+function setVolume(n) {
+  n = Math.min(100, Math.max(0, n));
+  $('volume').value = n;
+  showVolume(n);
+  act(() => mygo.call('CoView.SetVolume', n));
+}
+function showVolume(n) {
+  $('volumeText').textContent = n;
+  for (const b of document.querySelectorAll('.muteBtn')) b.textContent = n > 0 ? '静音' : '取消静音';
+}
+addEventListener('keydown', (e) => {
+  const t = e.target;
+  if (e.ctrlKey || e.altKey || e.metaKey || t.tagName === 'SELECT' || t.tagName === 'INPUT' && t.type !== 'checkbox') return;
+  if ($('viewerControls').classList.contains('hidden')) return; // not watching
+  const k = e.key.toLowerCase();
+  if (k === 'f' && !$('stageBox').classList.contains('hidden')) toggleFullscreen();
+  else if (k === 'm') toggleMute();
+  else if (k === 'arrowup' || k === 'arrowdown') setVolume(+$('volume').value + (k === 'arrowup' ? 10 : -10));
+  else return;
+  e.preventDefault();
+});
+function setFocus(on) {
+  document.body.classList.toggle('focus', on);
+  $('focusBtn').textContent = on ? '退出专注' : '专注观看';
+  reportStage();
+}
+
+// The owner's invite: one text with every address and the passcode, which the join fields take apart
+let view = null;
+function copyInvite() {
+  const text = '来 CoView 一起看「' + view.room.name + '」\n地址：' + (view.localIps || []).join(' / ') + '\n口令：' + view.passcode +
+    '\n在 CoView 的“加入房间”里，把这段话整个粘贴到地址框，再点加入。';
+  act(async () => {
+    await mygo.call('CoView.CopyText', text);
+    const b = $('inviteBtn');
+    b.dataset.label ||= b.textContent;
+    b.textContent = '已复制，发给朋友吧';
+    setTimeout(() => { b.textContent = b.dataset.label; }, 2000);
+  });
+}
+function parseInvite(text) {
+  const addr = text.match(/地址[：:\s]*([\w\[][^\n]*)/), code = text.match(/口令[：:\s]*(\d{6})/);
+  return addr && code ? { addr: addr[1].trim(), code: code[1] } : null;
+}
+for (const id of ['joinAddr', 'joinCode']) $(id).addEventListener('paste', (e) => {
+  const inv = parseInvite(e.clipboardData.getData('text'));
+  if (!inv) return;
+  e.preventDefault();
+  $('joinAddr').value = inv.addr;
+  $('joinCode').value = inv.code;
+});
+function shareLast() {
+  const w = view && view.lastWindow;
+  if (w) act(() => mygo.call('CoView.StartShare', w.hwnd, w.title));
 }
 
 // The stage is where Moonlight's window goes; CoView moves it there whenever the box moves
@@ -222,17 +327,20 @@ addEventListener('resize', reportStage);
 addEventListener('scroll', reportStage, true);
 new ResizeObserver(reportStage).observe($('stage'));
 
-let wasInRoom = false;
+let wasInRoom = false, addrShown = false;
 async function refresh() {
   let v;
   try { v = await mygo.call('CoView.State'); } catch (e) { return; }
   if (wasInRoom && !v.inRoom) scan();
   wasInRoom = v.inRoom;
-  if (!$('nick').value && v.hostname) $('nick').value = v.hostname;
+  view = v;
+  if (!$('nick').value) $('nick').value = v.nick || v.hostname || '';
+  if (!addrShown) { addrShown = true; $('joinAddr').value ||= v.joinAddr || ''; }
   if (!pbShown && v.playback) showPlayback(v.playback);
   show('lobby', !v.inRoom);
   show('inroom', v.inRoom);
   if (!v.inRoom) {
+    setFocus(false);
     if (v.status) $('error').textContent = v.status;
     reportStage();
     return;
@@ -273,6 +381,8 @@ async function refresh() {
   const canShare = !share && (v.isOwner || room.allowAll);
   const sharingNow = mine && share.ready;
   show('startBtn', canShare);
+  show('lastBtn', canShare && v.lastWindow);
+  if (v.lastWindow) $('lastBtn').textContent = '共享上次的窗口：' + v.lastWindow.title;
   show('switchBtn', sharingNow);
   show('stopBtn', mine || (share && v.isOwner));
   $('stopBtn').textContent = mine ? '停止共享' : '强制停止';
@@ -280,11 +390,12 @@ async function refresh() {
   show('viewerControls', share && !mine);
   const playing = share && !mine && share.ready && v.viewer !== '';
   show('stageBox', playing && v.playback.embed);
+  if (!(playing && v.playback.embed)) setFocus(false);
   show('embedBtn', playing && !v.playback.embed);
   show('onTopLabel', !v.playback.embed);
   // Moonlight's window covers this text once CoView has moved it here
   $('stage').textContent = v.viewer === 'watching' && !v.viewerFound ? '画面开在了单独的窗口里，没能放进这里' : '正在打开画面…';
-  if (document.activeElement !== $('volume')) { $('volume').value = v.volume; $('volumeText').textContent = v.volume; }
+  if (document.activeElement !== $('volume')) { $('volume').value = v.volume; showVolume(v.volume); }
   $('onTop').checked = v.onTop;
   if (pickFor === 'CoView.SwitchShare' ? !sharingNow : !canShare) show('picker', false);
 
