@@ -173,6 +173,7 @@ func startLogged(cmd *exec.Cmd, logPath, marker string) (*proc, error) {
 		f.Close()
 		return nil, fmt.Errorf("启动 %s 失败: %w", filepath.Base(cmd.Path), err)
 	}
+	killWithUs(cmd.Process.Pid)
 	go func() { cmd.Wait(); f.Close(); close(p.done) }()
 	return p, nil
 }

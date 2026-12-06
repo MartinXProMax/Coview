@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,9 +18,44 @@ var (
 	procGetWindowLongPtrW     = user32.NewProc("GetWindowLongPtrW")
 	procGetWindow             = user32.NewProc("GetWindow")
 	procGetWindowThreadPID    = user32.NewProc("GetWindowThreadProcessId")
+	procIsWindow              = user32.NewProc("IsWindow")
 	procDwmGetWindowAttribute = syscall.NewLazyDLL("dwmapi.dll").NewProc("DwmGetWindowAttribute")
-	procQueryFullImageName    = syscall.NewLazyDLL("kernel32.dll").NewProc("QueryFullProcessImageNameW")
+	kernel32                  = syscall.NewLazyDLL("kernel32.dll")
+	procQueryFullImageName    = kernel32.NewProc("QueryFullProcessImageNameW")
+	procCreateJobObjectW      = kernel32.NewProc("CreateJobObjectW")
+	procSetInformationJob     = kernel32.NewProc("SetInformationJobObject")
+	procAssignProcessToJob    = kernel32.NewProc("AssignProcessToJobObject")
 )
+
+func windowExists(hwnd int64) bool {
+	r, _, _ := procIsWindow.Call(uintptr(hwnd))
+	return r != 0
+}
+
+// childJob ends every process put in it (Sunshine, Moonlight) when CoView exits, even by
+// crashing; a leftover Sunshine would block the next share. Only children go in, not CoView
+// itself, so WebView2's own sandbox jobs are left alone.
+var childJob = sync.OnceValue(func() uintptr {
+	job, _, _ := procCreateJobObjectW.Call(0, 0)
+	if job != 0 {
+		var info [144]byte                               // JOBOBJECT_EXTENDED_LIMIT_INFORMATION (amd64)
+		binary.LittleEndian.PutUint32(info[16:], 0x2000) // BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+		procSetInformationJob.Call(job, 9, uintptr(unsafe.Pointer(&info[0])), uintptr(len(info)))
+	}
+	return job // never closed on purpose: Windows closes it when we exit, which ends the children
+})
+
+// killWithUs makes the process end when CoView does.
+func killWithUs(pid int) {
+	h, err := syscall.OpenProcess(0x0100|0x0001, false, uint32(pid)) // PROCESS_SET_QUOTA | PROCESS_TERMINATE
+	if err != nil {
+		return
+	}
+	defer syscall.CloseHandle(h)
+	if job := childJob(); job != 0 {
+		procAssignProcessToJob.Call(job, uintptr(h))
+	}
+}
 
 // hideConsole keeps console children (sunshine.exe) from popping up a console window.
 func hideConsole(cmd *exec.Cmd) {

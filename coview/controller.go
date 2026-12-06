@@ -62,6 +62,7 @@ type Controller struct {
 	status   string
 
 	host       *proc
+	shareHWND  int64  // window our host captures
 	trusted    string // member certs last written to Sunshine's state file
 	viewer     *proc
 	viewerSeq  int // share the viewer was started for
@@ -195,7 +196,7 @@ func (c *Controller) StartShare(hwnd int64, title string) error {
 		c.post(c.roomURL, "/share", roomRequest{Token: c.token, Action: "stop"}, &st)
 		return err
 	}
-	c.host, c.trusted, c.status = host, certsOf(st.Members), ""
+	c.host, c.shareHWND, c.trusted, c.status = host, hwnd, certsOf(st.Members), ""
 	go c.announceWhenReady(host, c.roomURL, c.token)
 	return nil
 }
@@ -217,6 +218,11 @@ func (c *Controller) announceWhenReady(host *proc, url, token string) {
 func (c *Controller) StopShare() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.stopShare()
+}
+
+// stopShare is StopShare with c.mu held.
+func (c *Controller) stopShare() error {
 	if c.token == "" {
 		return nil
 	}
@@ -304,6 +310,11 @@ func (c *Controller) reconcile() (announceReady bool) {
 			c.status = "共享端已退出，详情见数据目录 host\\sunshine.log"
 			c.host = nil
 			go c.post(c.roomURL, "/share", roomRequest{Token: c.token, Action: "stop"}, nil)
+			return false
+		}
+		if !windowExists(c.shareHWND) {
+			c.stopShare()
+			c.status = "共享的窗口已经关闭，共享已停止"
 			return false
 		}
 		if certs := certsOf(c.state.Members); certs != c.trusted {
