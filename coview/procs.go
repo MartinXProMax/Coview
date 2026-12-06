@@ -137,18 +137,40 @@ func startViewer(dataDir string, id Identity, addr, sharerCert string) (*proc, e
 type proc struct {
 	cmd     *exec.Cmd
 	done    chan struct{}
+	ended   time.Time   // when it exited; read only after done
 	marked  atomic.Bool // the child logged its marker line (Moonlight: the stream is up)
 	marker  []byte
+	lastErr atomic.Value // string: the child's last "COVIEW: error" line, why it gave up
 	logFile *os.File
 }
 
-// Write tees the child's output to its log file and watches for the marker.
-// shortcut: a marker split across two writes is missed; fine while the child logs whole lines.
+var errTag = []byte("COVIEW: error ")
+
+// Write tees the child's output to its log file and watches for the marker and error lines.
+// shortcut: a line split across two writes is missed; fine while the child logs whole lines.
 func (p *proc) Write(b []byte) (int, error) {
 	if p.marker != nil && !p.marked.Load() && bytes.Contains(b, p.marker) {
 		p.marked.Store(true)
 	}
+	if i := bytes.Index(b, errTag); i >= 0 {
+		msg, _, _ := bytes.Cut(b[i+len(errTag):], []byte("\n"))
+		p.lastErr.Store(string(bytes.TrimSpace(msg)))
+	}
 	return p.logFile.Write(b)
+}
+
+// failed reports whether the child exited with an error (crash, network drop, ended in Task Manager);
+// exit code 0 means the user closed its window. Our own kill() counts too, so drop a proc you kill.
+func (p *proc) failed() bool {
+	return p != nil && !p.running() && p.cmd.ProcessState.ExitCode() != 0
+}
+
+// why says in a line why a failed child gave up.
+func (p *proc) why() string {
+	if msg, _ := p.lastErr.Load().(string); msg != "" {
+		return msg
+	}
+	return fmt.Sprintf("观看窗口意外退出（代码 %d）", p.cmd.ProcessState.ExitCode())
 }
 
 func (p *proc) running() bool {
@@ -192,6 +214,6 @@ func startLogged(cmd *exec.Cmd, logPath, marker string) (*proc, error) {
 		return nil, fmt.Errorf("启动 %s 失败: %w", filepath.Base(cmd.Path), err)
 	}
 	killWithUs(cmd.Process.Pid)
-	go func() { cmd.Wait(); f.Close(); close(p.done) }()
+	go func() { cmd.Wait(); f.Close(); p.ended = time.Now(); close(p.done) }()
 	return p, nil
 }

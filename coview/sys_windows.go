@@ -19,6 +19,7 @@ var (
 	procGetWindow             = user32.NewProc("GetWindow")
 	procGetWindowThreadPID    = user32.NewProc("GetWindowThreadProcessId")
 	procIsWindow              = user32.NewProc("IsWindow")
+	procIsIconic              = user32.NewProc("IsIconic")
 	procDwmGetWindowAttribute = syscall.NewLazyDLL("dwmapi.dll").NewProc("DwmGetWindowAttribute")
 	kernel32                  = syscall.NewLazyDLL("kernel32.dll")
 	procQueryFullImageName    = kernel32.NewProc("QueryFullProcessImageNameW")
@@ -29,6 +30,11 @@ var (
 
 func windowExists(hwnd int64) bool {
 	r, _, _ := procIsWindow.Call(uintptr(hwnd))
+	return r != 0
+}
+
+func windowMinimized(hwnd int64) bool {
+	r, _, _ := procIsIconic.Call(uintptr(hwnd))
 	return r != 0
 }
 

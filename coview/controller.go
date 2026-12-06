@@ -32,15 +32,18 @@ type Window struct {
 
 // View is everything the page shows. The page polls CoView.State.
 type View struct {
-	InRoom   bool       `json:"inRoom"`
-	IsOwner  bool       `json:"isOwner"`
-	Passcode string     `json:"passcode"` // owner only
-	LocalIPs []string   `json:"localIps"` // owner only: addresses members can type to join
-	Room     *RoomState `json:"room"`
-	Sharing  bool       `json:"sharing"` // this CoView is the sharer
-	Viewer   string     `json:"viewer"`  // "", "connecting" or "watching"
-	Status   string     `json:"status"`
-	Hostname string     `json:"hostname"`
+	InRoom     bool       `json:"inRoom"`
+	IsOwner    bool       `json:"isOwner"`
+	Passcode   string     `json:"passcode"` // owner only
+	LocalIPs   []string   `json:"localIps"` // owner only: addresses members can type to join
+	Room       *RoomState `json:"room"`
+	Sharing    bool       `json:"sharing"`    // this CoView is the sharer
+	ShareNote  string     `json:"shareNote"`  // sharer only: a problem with the shared window
+	Viewer     string     `json:"viewer"`     // "", "connecting", "reconnecting" or "watching"
+	ViewerTry  int        `json:"viewerTry"`  // reconnect attempt, from 1, while reconnecting
+	ViewerNote string     `json:"viewerNote"` // why the viewer dropped, until it is watching again
+	Status     string     `json:"status"`
+	Hostname   string     `json:"hostname"`
 }
 
 // Controller is the "CoView" service the page calls. It is a room member: it polls the room
@@ -65,7 +68,9 @@ type Controller struct {
 	shareHWND  int64  // window our host captures
 	trusted    string // member certs last written to Sunshine's state file
 	viewer     *proc
-	viewerSeq  int // share the viewer was started for
+	viewerSeq  int    // share the viewer was started for
+	viewerTry  int    // reconnects since the viewer last reached "watching"
+	viewerNote string // why it last dropped
 	hostname   string
 	httpClient http.Client
 }
@@ -86,11 +91,19 @@ func (c *Controller) State() View {
 	defer c.mu.Unlock()
 	v := View{InRoom: c.token != "", IsOwner: c.room != nil, Room: c.state, Status: c.status, Hostname: c.hostname,
 		Sharing: c.host.running()}
-	if c.viewer.running() {
+	if v.Sharing && windowMinimized(c.shareHWND) {
+		// Windows stops drawing minimized windows, so capture gets no new frames
+		v.ShareNote = "共享的窗口被最小化了，大家看到的是静止画面。把它还原就好，放在其他窗口后面也没关系。"
+	}
+	switch {
+	case c.viewer.running() && c.viewer.marked.Load():
+		v.Viewer = "watching"
+	case c.viewer.running() && c.viewerTry > 0, c.viewer.failed() && c.viewerTry < len(viewerRetry):
+		v.Viewer, v.ViewerTry, v.ViewerNote = "reconnecting", max(c.viewerTry, 1), c.viewerNote
+	case c.viewer.running():
 		v.Viewer = "connecting"
-		if c.viewer.marked.Load() {
-			v.Viewer = "watching"
-		}
+	case c.viewer.failed():
+		v.ViewerNote = c.viewerNote
 	}
 	if c.room != nil {
 		v.Passcode = c.room.Passcode()
@@ -274,6 +287,27 @@ func (c *Controller) SetAllowAll(v bool) {
 	}
 }
 
+// viewerRetry is how long to wait before each reconnect of a viewer that dropped; then it gives up.
+var viewerRetry = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 15 * time.Second}
+
+// startViewer opens a viewer on the sharer of sh. Call with c.mu held.
+func (c *Controller) startViewer(sh *Share) {
+	for _, m := range c.state.Members {
+		if m.ID != sh.MemberID {
+			continue
+		}
+		addr := m.Addr
+		if ip := net.ParseIP(addr); ip != nil && ip.IsLoopback() {
+			addr = c.roomHost
+		}
+		v, err := startViewer(c.dataDir, c.id, addr, m.Cert)
+		if err != nil {
+			c.status = err.Error()
+		}
+		c.viewer = v
+	}
+}
+
 // ReopenViewer reopens the viewer window after the user closed it.
 func (c *Controller) ReopenViewer() {
 	c.mu.Lock()
@@ -359,20 +393,18 @@ func (c *Controller) reconcile() (announceReady bool) {
 		return false
 	}
 	if sh.Seq != c.viewerSeq {
-		c.viewerSeq = sh.Seq // set even on failure, so a broken viewer is not relaunched every second
-		for _, m := range c.state.Members {
-			if m.ID != sh.MemberID {
-				continue
-			}
-			addr := m.Addr
-			if ip := net.ParseIP(addr); ip != nil && ip.IsLoopback() {
-				addr = c.roomHost
-			}
-			v, err := startViewer(c.dataDir, c.id, addr, m.Cert)
-			if err != nil {
-				c.status = err.Error()
-			}
-			c.viewer = v
+		c.viewerSeq, c.viewerTry, c.viewerNote = sh.Seq, 0, "" // set even on failure, so a broken viewer is not relaunched every second
+		c.startViewer(sh)
+	} else if v := c.viewer; v.failed() {
+		// It died on its own while the share goes on (network drop, crash): reopen it, waiting longer
+		// each time. A user who closed the window (exit code 0) gets the "reopen" button instead.
+		if v.marked.Load() {
+			c.viewerTry = 0 // it had been watching, so this is a fresh drop
+		}
+		c.viewerNote = v.why()
+		if c.viewerTry < len(viewerRetry) && time.Since(v.ended) >= viewerRetry[c.viewerTry] {
+			c.viewerTry++
+			c.startViewer(sh)
 		}
 	}
 	return false
