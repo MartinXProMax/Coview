@@ -1,0 +1,58 @@
+package main
+
+import (
+	"net/http/httptest"
+	"testing"
+	"time"
+)
+
+func TestRoomShareLockAndHeartbeat(t *testing.T) {
+	now := time.Now()
+	room := NewRoom("test", false)
+	room.now = func() time.Time { return now }
+	srv := httptest.NewServer(room.Handler())
+	defer srv.Close()
+	c := &Controller{}
+	call := func(path string, in roomRequest, out any) error { return c.post(srv.URL, path, in, out) }
+
+	owner := room.AddOwner("A", "cert-a")
+	if err := call("/join", roomRequest{Passcode: "wrong", Name: "B", Cert: "cert-b"}, nil); err == nil {
+		t.Fatal("joined with a wrong passcode")
+	}
+	var joined struct{ Token string }
+	if err := call("/join", roomRequest{Passcode: room.Passcode(), Name: "B", Cert: "cert-b"}, &joined); err != nil {
+		t.Fatal(err)
+	}
+	b := joined.Token
+
+	if err := call("/share", roomRequest{Token: b, Action: "start"}, nil); err == nil {
+		t.Fatal("member shared while only the owner may")
+	}
+	room.SetAllowAll(true)
+	var st RoomState
+	if err := call("/share", roomRequest{Token: b, Action: "start", Title: "game"}, &st); err != nil || st.Share == nil || st.Share.Ready {
+		t.Fatalf("member start: %v %+v", err, st.Share)
+	}
+	if err := call("/share", roomRequest{Token: owner, Action: "start"}, nil); err == nil {
+		t.Fatal("two people shared at once")
+	}
+	if err := call("/share", roomRequest{Token: owner, Action: "ready"}, nil); err == nil {
+		t.Fatal("non-sharer marked the share ready")
+	}
+	if err := call("/share", roomRequest{Token: b, Action: "ready"}, &st); err != nil || !st.Share.Ready || len(st.Members) != 2 {
+		t.Fatalf("ready: %v %+v", err, st)
+	}
+
+	// B stops polling: after the timeout it is dropped and the lock is free for the owner.
+	now = now.Add(memberTimeout - time.Second)
+	if err := call("/state", roomRequest{Token: owner}, &st); err != nil || st.Share == nil {
+		t.Fatalf("share dropped too early: %v %+v", err, st)
+	}
+	now = now.Add(2 * time.Second)
+	if err := call("/share", roomRequest{Token: owner, Action: "start", Title: "movie"}, &st); err != nil || len(st.Members) != 1 || st.Share.Seq != 2 {
+		t.Fatalf("owner start after B timed out: %v %+v", err, st)
+	}
+	if err := call("/state", roomRequest{Token: b}, nil); err == nil {
+		t.Fatal("dropped member still accepted")
+	}
+}

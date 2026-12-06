@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>CoView</title>
+<style>
+  :root { color-scheme: light dark; font-family: "Microsoft YaHei UI", system-ui, sans-serif; font-size: 14px; }
+  body { margin: 0; padding: 20px; }
+  h1 { font-size: 20px; margin: 0 0 16px; }
+  h2 { font-size: 15px; margin: 0 0 10px; }
+  section { border: 1px solid #8884; border-radius: 8px; padding: 14px; margin-bottom: 14px; }
+  label { display: block; margin: 8px 0 4px; color: #888; }
+  input, select { width: 100%; box-sizing: border-box; padding: 7px; font: inherit; }
+  input[type=checkbox] { width: auto; }
+  button { padding: 7px 14px; font: inherit; margin: 10px 8px 0 0; cursor: pointer; }
+  button.primary { background: #2f6fed; color: #fff; border: 0; border-radius: 5px; }
+  .hidden { display: none !important; }
+  .error { color: #d33; min-height: 1em; }
+  .muted { color: #888; }
+  .code { font-size: 22px; font-weight: bold; letter-spacing: 3px; }
+  ul { list-style: none; padding: 0; margin: 0; }
+  li { padding: 6px 0; border-bottom: 1px solid #8882; }
+  #windows li { cursor: pointer; }
+  #windows li:hover { background: #8882; }
+</style>
+</head>
+<body>
+<h1>CoView</h1>
+<p id="error" class="error"></p>
+
+<div id="lobby">
+  <section>
+    <label>你的昵称</label>
+    <input id="nick">
+  </section>
+  <section>
+    <h2>创建房间</h2>
+    <label>房间名</label>
+    <input id="roomName" placeholder="例如：周五电影夜">
+    <label>谁可以共享</label>
+    <select id="allowAll"><option value="1">所有成员</option><option value="0">仅房主</option></select>
+    <button class="primary" onclick="act(() => mygo.call('CoView.CreateRoom', nick(), val('roomName') || nick() + ' 的房间', val('allowAll') === '1'))">创建房间</button>
+  </section>
+  <section>
+    <h2>加入房间</h2>
+    <label>房主地址（局域网 IP、Tailscale IP 或 MagicDNS 名称）</label>
+    <input id="joinAddr" placeholder="例如：192.168.1.20 或 100.64.0.3">
+    <label>房间口令</label>
+    <input id="joinCode" placeholder="6 位数字">
+    <button class="primary" onclick="act(() => mygo.call('CoView.JoinRoom', val('joinAddr'), val('joinCode'), nick()))">加入</button>
+  </section>
+</div>
+
+<div id="inroom" class="hidden">
+  <section>
+    <h2 id="roomTitle"></h2>
+    <div id="ownerInfo" class="hidden">
+      <div class="muted">把地址和口令发给朋友：</div>
+      <div class="code" id="passcode"></div>
+      <div id="ips" class="muted"></div>
+      <label><input type="checkbox" id="allowAllToggle" onchange="act(() => mygo.call('CoView.SetAllowAll', this.checked))"> 允许所有成员共享</label>
+    </div>
+    <button onclick="act(() => mygo.call('CoView.LeaveRoom'))" id="leaveBtn">离开房间</button>
+  </section>
+
+  <section>
+    <h2>当前共享</h2>
+    <div id="shareLine"></div>
+    <div id="statusLine" class="muted"></div>
+    <button class="primary hidden" id="startBtn" onclick="openPicker()">开始共享</button>
+    <button class="hidden" id="stopBtn" onclick="act(() => mygo.call('CoView.StopShare'))">停止共享</button>
+    <button class="hidden" id="reopenBtn" onclick="act(() => mygo.call('CoView.ReopenViewer'))">重新打开观看窗口</button>
+  </section>
+
+  <section id="picker" class="hidden">
+    <h2>选择要共享的窗口</h2>
+    <div class="muted">游戏请用窗口化或无边框模式；受版权保护的视频会是黑屏。</div>
+    <ul id="windows"></ul>
+    <button onclick="openPicker()">刷新</button>
+    <button onclick="show('picker', false)">取消</button>
+  </section>
+
+  <section>
+    <h2>成员</h2>
+    <ul id="members"></ul>
+  </section>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const val = (id) => $(id).value.trim();
+const show = (id, on) => $(id).classList.toggle('hidden', !on);
+const nick = () => val('nick') || '无名氏';
+
+async function act(fn) {
+  $('error').textContent = '';
+  try { await fn(); } catch (e) { $('error').textContent = e.message || String(e); }
+  refresh();
+}
+
+async function openPicker() {
+  const list = await mygo.call('CoView.ListWindows');
+  const ul = $('windows');
+  ul.replaceChildren(...(list || []).map((w) => {
+    const li = document.createElement('li');
+    li.textContent = w.title + (w.app ? '  —  ' + w.app : '');
+    li.onclick = () => { show('picker', false); act(() => mygo.call('CoView.StartShare', w.hwnd, w.title)); };
+    return li;
+  }));
+  show('picker', true);
+}
+
+async function refresh() {
+  let v;
+  try { v = await mygo.call('CoView.State'); } catch (e) { return; }
+  if (!$('nick').value && v.hostname) $('nick').value = v.hostname;
+  show('lobby', !v.inRoom);
+  show('inroom', v.inRoom);
+  if (!v.inRoom) {
+    if (v.status) $('error').textContent = v.status;
+    return;
+  }
+  const room = v.room;
+  if (!room) { $('roomTitle').textContent = '正在连接房间…'; return; }
+  const members = room.members || [];
+  const byId = Object.fromEntries(members.map((m) => [m.id, m]));
+  const share = room.share;
+
+  $('roomTitle').textContent = room.name;
+  show('ownerInfo', v.isOwner);
+  $('leaveBtn').textContent = v.isOwner ? '关闭房间' : '离开房间';
+  if (v.isOwner) {
+    $('passcode').textContent = '口令 ' + v.passcode;
+    $('ips').textContent = '地址 ' + (v.localIps || []).join('  /  ');
+    $('allowAllToggle').checked = room.allowAll;
+  }
+
+  const sharer = share && byId[share.memberId];
+  const mine = share && share.memberId === room.you;
+  if (!share) $('shareLine').textContent = '没有人在共享';
+  else if (mine) $('shareLine').textContent = '你正在共享：' + share.title + (share.ready ? '' : '（启动中…）');
+  else $('shareLine').textContent = (sharer ? sharer.name : '?') + ' 正在共享：' + share.title + (share.ready ? '' : '（启动中…）');
+  $('statusLine').textContent = v.status || (share && !mine && v.watching ? '观看窗口已打开' : '');
+
+  const canShare = !share && (v.isOwner || room.allowAll);
+  show('startBtn', canShare);
+  show('stopBtn', mine || (share && v.isOwner));
+  $('stopBtn').textContent = mine ? '停止共享' : '强制停止';
+  show('reopenBtn', share && !mine && share.ready && !v.watching);
+  if (!canShare) show('picker', false);
+
+  $('members').replaceChildren(...members.map((m) => {
+    const li = document.createElement('li');
+    li.textContent = m.name + (m.owner ? '（房主）' : '') + (m.id === room.you ? '（你）' : '') + (share && share.memberId === m.id ? '  · 共享中' : '');
+    return li;
+  }));
+}
+
+refresh();
+setInterval(refresh, 1000);
+</script>
+</body>
+</html>

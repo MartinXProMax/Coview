@@ -1,0 +1,161 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+// findExe returns the first existing candidate, relative to CoView.exe's folder:
+// the packaged layout first, then the dev checkout (Coview\coview\CoView.exe next to the two builds).
+func findExe(candidates ...string) string {
+	self, _ := os.Executable()
+	base := filepath.Dir(self)
+	for _, c := range candidates {
+		p := filepath.Join(base, c)
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return filepath.Join(base, candidates[0])
+}
+
+var (
+	sunshineExe  = findExe(`host\sunshine.exe`, `..\Sunshine\build\sunshine.exe`)
+	moonlightExe = findExe(`viewer\Moonlight.exe`, `..\moonlight-qt\build\deploy-x64-release\Moonlight.exe`)
+)
+
+// writeTrustedMembers writes Sunshine's state file: our uniqueid plus every other member's cert
+// as a paired client. The patched Sunshine re-reads it when an unknown client connects.
+func writeTrustedMembers(path string, id Identity, members []Member, myID string) error {
+	type device struct {
+		Name    string `json:"name"`
+		Cert    string `json:"cert"`
+		UUID    string `json:"uuid"`
+		Enabled bool   `json:"enabled"`
+	}
+	devices := []device{}
+	for _, m := range members {
+		if m.ID != myID {
+			devices = append(devices, device{Name: m.Name, Cert: m.Cert, UUID: m.ID, Enabled: true})
+		}
+	}
+	b, err := json.MarshalIndent(map[string]any{"root": map[string]any{"uniqueid": id.UUID(), "named_devices": devices}}, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp" // rename so Sunshine never reads a half-written file
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// startHost runs Sunshine as a plain user process (needed for window capture) with a config that
+// captures only hwnd, ignores all viewer input, never touches the display settings and offers one app, "CoView".
+func startHost(dataDir string, id Identity, nick string, hwnd int64, members []Member, myID string) (*proc, error) {
+	dir := filepath.Join(dataDir, "host")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	slash := func(name string) string { return filepath.ToSlash(filepath.Join(dir, name)) }
+	if err := writeTrustedMembers(filepath.Join(dir, "state.json"), id, members, myID); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "apps.json"), []byte(`{"env":{},"apps":[{"name":"CoView"}]}`), 0o600); err != nil {
+		return nil, err
+	}
+	conf := strings.Join([]string{
+		"sunshine_name = CoView " + nick,
+		"file_apps = " + slash("apps.json"),
+		"file_state = " + slash("state.json"),
+		"credentials_file = " + slash("credentials.json"),
+		"log_path = " + slash("sunshine.log"),
+		"cert = " + filepath.ToSlash(id.CertPath),
+		"pkey = " + filepath.ToSlash(id.KeyPath),
+		"capture = wgc",
+		"keyboard = disabled",
+		"mouse = disabled",
+		"controller = disabled",
+		"dd_configuration_option = disabled",
+		"origin_web_ui_allowed = pc",
+		"upnp = disabled",
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "sunshine.conf"), []byte(conf), 0o600); err != nil {
+		return nil, err
+	}
+	cmd := exec.Command(sunshineExe, slash("sunshine.conf"))
+	cmd.Dir = filepath.Dir(sunshineExe) // Sunshine finds its assets (shaders) relative to the working dir
+	cmd.Env = append(os.Environ(), "COVIEW_CAPTURE_HWND="+strconv.FormatInt(hwnd, 10))
+	return startLogged(cmd, filepath.Join(dir, "stdout.log"))
+}
+
+// startViewer runs Moonlight in watch-only mode against the sharer at addr, trusting sharerCert
+// instead of PIN pairing. Its settings stay in dataDir\viewer (portable mode), apart from any real Moonlight.
+func startViewer(dataDir string, id Identity, addr, sharerCert string) (*proc, error) {
+	dir := filepath.Join(dataDir, "viewer")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "portable.dat"), nil, 0o600); err != nil {
+		return nil, err
+	}
+	serverCert := filepath.Join(dir, "server.pem")
+	if err := os.WriteFile(serverCert, []byte(sharerCert), 0o600); err != nil {
+		return nil, err
+	}
+	cmd := exec.Command(moonlightExe, "stream", addr, "CoView", "--display-mode", "windowed", "--audio-on-host")
+	cmd.Dir = dir // Moonlight looks for portable.dat in the working dir
+	cmd.Env = append(os.Environ(),
+		"COVIEW_VIEW_ONLY=1",
+		"COVIEW_CLIENT_CERT="+id.CertPath,
+		"COVIEW_CLIENT_KEY="+id.KeyPath,
+		"COVIEW_SERVER_CERT="+serverCert,
+	)
+	return startLogged(cmd, filepath.Join(dir, "stdout.log"))
+}
+
+// proc is a started child process; done closes when it exits.
+type proc struct {
+	cmd  *exec.Cmd
+	done chan struct{}
+}
+
+func (p *proc) running() bool {
+	if p == nil {
+		return false
+	}
+	select {
+	case <-p.done:
+		return false
+	default:
+		return true
+	}
+}
+
+func (p *proc) kill() {
+	if p.running() {
+		p.cmd.Process.Kill()
+		<-p.done
+	}
+}
+
+func startLogged(cmd *exec.Cmd, logPath string) (*proc, error) {
+	f, err := os.Create(logPath)
+	if err != nil {
+		return nil, err
+	}
+	cmd.Stdout, cmd.Stderr = f, f
+	hideConsole(cmd)
+	if err := cmd.Start(); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("启动 %s 失败: %w", filepath.Base(cmd.Path), err)
+	}
+	p := &proc{cmd: cmd, done: make(chan struct{})}
+	go func() { cmd.Wait(); f.Close(); close(p.done) }()
+	return p, nil
+}

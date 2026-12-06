@@ -1,0 +1,227 @@
+package main
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"math/big"
+	"net"
+	"net/http"
+	"sync"
+	"time"
+)
+
+// RoomPort is where the owner's CoView serves the room.
+const RoomPort = 47900
+
+// memberTimeout drops a member (and frees the share lock it holds) once it stops polling.
+const memberTimeout = 6 * time.Second
+
+// Member is one CoView in the room. Cert is its identity: the sharer's Sunshine trusts
+// every member's cert, and viewers pin the sharer's cert, so nobody pairs with a PIN.
+type Member struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Addr  string `json:"addr"` // IP the owner saw; loopback means "same machine as the owner"
+	Cert  string `json:"cert"`
+	Owner bool   `json:"owner"`
+
+	token string
+	seen  time.Time
+}
+
+// Share is the one active share. Seq changes on every new share, so viewers know to reconnect.
+type Share struct {
+	Seq      int    `json:"seq"`
+	MemberID string `json:"memberId"`
+	Title    string `json:"title"`
+	Ready    bool   `json:"ready"` // the sharer's host is up and accepting viewers
+}
+
+// RoomState is what every member polls.
+type RoomState struct {
+	Name     string   `json:"name"`
+	AllowAll bool     `json:"allowAll"` // false: only the owner may share
+	Members  []Member `json:"members"`
+	Share    *Share   `json:"share"`
+	You      string   `json:"you"`
+}
+
+// Room is the owner's in-memory room service.
+type Room struct {
+	mu       sync.Mutex
+	name     string
+	passcode string
+	allowAll bool
+	members  []*Member
+	share    *Share
+	seq      int
+	now      func() time.Time
+}
+
+func NewRoom(name string, allowAll bool) *Room {
+	n, _ := rand.Int(rand.Reader, big.NewInt(1000000))
+	return &Room{name: name, passcode: fmt.Sprintf("%06d", n.Int64()), allowAll: allowAll, now: time.Now}
+}
+
+func (r *Room) Passcode() string { return r.passcode }
+
+// AddOwner registers the owner's own CoView, which then polls the room like everyone else.
+func (r *Room) AddOwner(name, cert string) (token string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.join(name, "127.0.0.1", cert, true).token
+}
+
+func (r *Room) SetAllowAll(v bool) {
+	r.mu.Lock()
+	r.allowAll = v
+	r.mu.Unlock()
+}
+
+// ForceStop ends whoever is sharing (owner action).
+func (r *Room) ForceStop() {
+	r.mu.Lock()
+	r.share = nil
+	r.mu.Unlock()
+}
+
+func randomHex(n int) string {
+	b := make([]byte, n)
+	rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// join adds a member and returns its token. Call with r.mu held.
+func (r *Room) join(name, addr, cert string, owner bool) *Member {
+	m := &Member{ID: randomHex(4), Name: name, Addr: addr, Cert: cert, Owner: owner, token: randomHex(16), seen: r.now()}
+	r.members = append(r.members, m)
+	return m
+}
+
+// prune drops members that stopped polling. Call with r.mu held.
+func (r *Room) prune() {
+	kept := r.members[:0]
+	for _, m := range r.members {
+		if r.now().Sub(m.seen) < memberTimeout {
+			kept = append(kept, m)
+		} else if r.share != nil && r.share.MemberID == m.ID {
+			r.share = nil
+		}
+	}
+	r.members = kept
+}
+
+func (r *Room) byToken(token string) *Member {
+	for _, m := range r.members {
+		if m.token == token {
+			return m
+		}
+	}
+	return nil
+}
+
+func (r *Room) state(you *Member) RoomState {
+	s := RoomState{Name: r.name, AllowAll: r.allowAll, You: you.ID}
+	for _, m := range r.members {
+		s.Members = append(s.Members, *m)
+	}
+	if r.share != nil {
+		sh := *r.share
+		s.Share = &sh
+	}
+	return s
+}
+
+type roomRequest struct {
+	Token    string `json:"token"`
+	Passcode string `json:"passcode"`
+	Name     string `json:"name"`
+	Cert     string `json:"cert"`
+	Action   string `json:"action"` // share: start | ready | stop
+	Title    string `json:"title"`
+}
+
+// Handler serves the room API: POST /join, /state (also the heartbeat), /share, /leave.
+func (r *Room) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /join", func(w http.ResponseWriter, req *http.Request) {
+		var in roomRequest
+		if json.NewDecoder(http.MaxBytesReader(w, req.Body, 64<<10)).Decode(&in) != nil || in.Name == "" || in.Cert == "" {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		if in.Passcode != r.passcode {
+			time.Sleep(time.Second) // slows down guessing the 6-digit code
+			http.Error(w, "房间口令不对", http.StatusForbidden)
+			return
+		}
+		host, _, _ := net.SplitHostPort(req.RemoteAddr)
+		r.mu.Lock()
+		m := r.join(in.Name, host, in.Cert, false)
+		r.mu.Unlock()
+		json.NewEncoder(w).Encode(map[string]string{"token": m.token, "id": m.ID})
+	})
+	mux.HandleFunc("POST /state", r.withMember(func(m *Member, in roomRequest) (any, int, string) {
+		return r.state(m), 0, ""
+	}))
+	mux.HandleFunc("POST /share", r.withMember(func(m *Member, in roomRequest) (any, int, string) {
+		switch in.Action {
+		case "start":
+			if r.share != nil {
+				return nil, http.StatusConflict, "已经有人在共享"
+			}
+			if !m.Owner && !r.allowAll {
+				return nil, http.StatusForbidden, "房主只允许自己共享"
+			}
+			r.seq++
+			r.share = &Share{Seq: r.seq, MemberID: m.ID, Title: in.Title}
+		case "ready":
+			if r.share == nil || r.share.MemberID != m.ID {
+				return nil, http.StatusConflict, "你没有在共享"
+			}
+			r.share.Ready = true
+		case "stop":
+			if r.share != nil && (r.share.MemberID == m.ID || m.Owner) {
+				r.share = nil
+			}
+		default:
+			return nil, http.StatusBadRequest, "unknown action"
+		}
+		return r.state(m), 0, ""
+	}))
+	mux.HandleFunc("POST /leave", r.withMember(func(m *Member, in roomRequest) (any, int, string) {
+		m.seen = time.Time{}
+		r.prune()
+		return map[string]bool{"ok": true}, 0, ""
+	}))
+	return mux
+}
+
+// withMember decodes the request, authenticates the token, refreshes the heartbeat
+// and runs f with r.mu held.
+func (r *Room) withMember(f func(m *Member, in roomRequest) (any, int, string)) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		var in roomRequest
+		if json.NewDecoder(http.MaxBytesReader(w, req.Body, 64<<10)).Decode(&in) != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.prune()
+		m := r.byToken(in.Token)
+		if m == nil {
+			http.Error(w, "不在房间里", http.StatusUnauthorized)
+			return
+		}
+		m.seen = r.now()
+		out, code, msg := f(m, in)
+		if code != 0 {
+			http.Error(w, msg, code)
+			return
+		}
+		json.NewEncoder(w).Encode(out)
+	}
+}

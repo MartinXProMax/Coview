@@ -1,0 +1,335 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// sunshineHTTP is Sunshine's default GameStream HTTP port; the share is "ready" once it answers.
+const sunshineHTTP = "127.0.0.1:47989"
+
+// Window is a shareable top-level window.
+type Window struct {
+	HWND  int64  `json:"hwnd"`
+	Title string `json:"title"`
+	App   string `json:"app"`
+}
+
+// View is everything the page shows. The page polls CoView.State.
+type View struct {
+	InRoom   bool       `json:"inRoom"`
+	IsOwner  bool       `json:"isOwner"`
+	Passcode string     `json:"passcode"` // owner only
+	LocalIPs []string   `json:"localIps"` // owner only: addresses members can type to join
+	Room     *RoomState `json:"room"`
+	Sharing  bool       `json:"sharing"`  // this CoView is the sharer
+	Watching bool       `json:"watching"` // the viewer window is open
+	Status   string     `json:"status"`
+	Hostname string     `json:"hostname"`
+}
+
+// Controller is the "CoView" service the page calls. It is a room member: it polls the room
+// once a second (which is also its heartbeat) and starts/stops Sunshine and Moonlight to match.
+type Controller struct {
+	mu       sync.Mutex
+	dataDir  string
+	id       Identity
+	nick     string
+	room     *Room // set while we own the room
+	server   *http.Server
+	roomURL  string
+	roomHost string // replaces loopback addresses of members on the owner's machine
+	token    string
+	state    *RoomState
+	lastOK   time.Time
+	gen      int // bumped by every local change, so a poll that raced with it is dropped
+	status   string
+
+	host       *proc
+	trusted    string // member certs last written to Sunshine's state file
+	viewer     *proc
+	viewerSeq  int // share the viewer was started for
+	hostname   string
+	httpClient http.Client
+}
+
+func NewController(dataDir string, id Identity) *Controller {
+	c := &Controller{dataDir: dataDir, id: id, httpClient: http.Client{Timeout: 3 * time.Second}}
+	c.hostname, _ = os.Hostname()
+	go func() {
+		for range time.Tick(time.Second) {
+			c.tick()
+		}
+	}()
+	return c
+}
+
+func (c *Controller) State() View {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	v := View{InRoom: c.token != "", IsOwner: c.room != nil, Room: c.state, Status: c.status, Hostname: c.hostname,
+		Sharing: c.host.running(), Watching: c.viewer.running()}
+	if c.room != nil {
+		v.Passcode = c.room.Passcode()
+		v.LocalIPs = localIPs()
+	}
+	return v
+}
+
+func (c *Controller) CreateRoom(nick, name string, allowAll bool) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.token != "" {
+		return errors.New("已经在房间里")
+	}
+	ln, err := net.Listen("tcp", ":"+strconv.Itoa(RoomPort))
+	if err != nil {
+		return fmt.Errorf("无法开启房间端口 %d（是否已经开了一个房间？）: %w", RoomPort, err)
+	}
+	room := NewRoom(name, allowAll)
+	c.server = &http.Server{Handler: room.Handler(), ReadHeaderTimeout: 5 * time.Second}
+	go c.server.Serve(ln)
+	c.room, c.nick = room, nick
+	c.joined(room.AddOwner(nick, c.id.CertPEM), "127.0.0.1:"+strconv.Itoa(RoomPort))
+	return nil
+}
+
+func (c *Controller) JoinRoom(addr, passcode, nick string) error {
+	addr = strings.TrimSpace(addr)
+	if _, _, err := net.SplitHostPort(addr); err != nil {
+		addr = net.JoinHostPort(strings.Trim(addr, "[]"), strconv.Itoa(RoomPort))
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.token != "" {
+		return errors.New("已经在房间里")
+	}
+	var out struct{ Token string }
+	if err := c.post("http://"+addr, "/join", roomRequest{Passcode: strings.TrimSpace(passcode), Name: nick, Cert: c.id.CertPEM}, &out); err != nil {
+		return err
+	}
+	c.nick = nick
+	c.joined(out.Token, addr)
+	return nil
+}
+
+// joined records membership. Call with c.mu held.
+func (c *Controller) joined(token, addr string) {
+	c.token, c.roomURL, c.lastOK, c.status = token, "http://"+addr, time.Now(), ""
+	c.roomHost, _, _ = net.SplitHostPort(addr)
+	c.gen++
+}
+
+func (c *Controller) LeaveRoom() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.token != "" {
+		c.post(c.roomURL, "/leave", roomRequest{Token: c.token}, nil)
+	}
+	c.leave("")
+}
+
+// leave drops local membership and stops everything. Call with c.mu held.
+func (c *Controller) leave(status string) {
+	c.host.kill()
+	c.viewer.kill()
+	c.host, c.viewer, c.viewerSeq, c.trusted = nil, nil, 0, ""
+	if c.server != nil {
+		c.server.Shutdown(context.Background())
+	}
+	c.room, c.server, c.token, c.state, c.status = nil, nil, "", nil, status
+	c.gen++
+}
+
+func (c *Controller) ListWindows() []Window { return listWindows() }
+
+func (c *Controller) StartShare(hwnd int64, title string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.token == "" {
+		return errors.New("还没有加入房间")
+	}
+	var st RoomState
+	if err := c.post(c.roomURL, "/share", roomRequest{Token: c.token, Action: "start", Title: title}, &st); err != nil {
+		return err
+	}
+	c.gen++
+	c.state = &st
+	host, err := startHost(c.dataDir, c.id, c.nick, hwnd, st.Members, st.You)
+	if err != nil {
+		c.post(c.roomURL, "/share", roomRequest{Token: c.token, Action: "stop"}, &st)
+		return err
+	}
+	c.host, c.trusted, c.status = host, certsOf(st.Members), ""
+	return nil
+}
+
+// StopShare ends our own share, or, for the owner, whoever is sharing.
+func (c *Controller) StopShare() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.token == "" {
+		return nil
+	}
+	var st RoomState
+	err := c.post(c.roomURL, "/share", roomRequest{Token: c.token, Action: "stop"}, &st)
+	if err == nil {
+		c.state = &st
+	}
+	c.host.kill()
+	c.host = nil
+	c.gen++
+	return err
+}
+
+func (c *Controller) SetAllowAll(v bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.room != nil {
+		c.room.SetAllowAll(v)
+	}
+}
+
+// ReopenViewer reopens the viewer window after the user closed it.
+func (c *Controller) ReopenViewer() {
+	c.mu.Lock()
+	c.viewerSeq = 0
+	c.mu.Unlock()
+}
+
+// tick polls the room and brings the local processes in line with it.
+func (c *Controller) tick() {
+	c.mu.Lock()
+	url, token, gen := c.roomURL, c.token, c.gen
+	c.mu.Unlock()
+	if token == "" {
+		return
+	}
+	var st RoomState
+	err := c.post(url, "/state", roomRequest{Token: token}, &st)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.gen != gen {
+		return
+	}
+	if err != nil {
+		if time.Since(c.lastOK) > memberTimeout {
+			c.leave("和房间断开了：" + err.Error())
+		}
+		return
+	}
+	c.lastOK, c.state = time.Now(), &st
+	if c.reconcile() {
+		go c.post(url, "/share", roomRequest{Token: token, Action: "ready"}, nil)
+	}
+}
+
+// reconcile starts/stops Sunshine and Moonlight to match c.state and reports whether our
+// freshly started host should be announced as ready. Call with c.mu held.
+func (c *Controller) reconcile() (announceReady bool) {
+	sh := c.state.Share
+	mine := sh != nil && sh.MemberID == c.state.You
+
+	if !mine && c.host != nil {
+		c.host.kill() // the owner stopped us, or the room lost track of us
+		c.host = nil
+	}
+	if mine {
+		if !c.host.running() {
+			c.status = "共享端已退出，详情见数据目录 host\\sunshine.log"
+			c.host = nil
+			go c.post(c.roomURL, "/share", roomRequest{Token: c.token, Action: "stop"}, nil)
+			return false
+		}
+		if certs := certsOf(c.state.Members); certs != c.trusted {
+			if err := writeTrustedMembers(filepath.Join(c.dataDir, "host", "state.json"), c.id, c.state.Members, c.state.You); err == nil {
+				c.trusted = certs
+			}
+		}
+		if !sh.Ready {
+			if conn, err := net.DialTimeout("tcp", sunshineHTTP, 300*time.Millisecond); err == nil {
+				conn.Close()
+				return true
+			}
+		}
+	}
+
+	watch := sh != nil && !mine && sh.Ready
+	if !watch || sh.Seq != c.viewerSeq {
+		c.viewer.kill()
+		c.viewer = nil
+	}
+	if !watch {
+		c.viewerSeq = 0
+		return false
+	}
+	if sh.Seq != c.viewerSeq {
+		c.viewerSeq = sh.Seq // set even on failure, so a broken viewer is not relaunched every second
+		for _, m := range c.state.Members {
+			if m.ID != sh.MemberID {
+				continue
+			}
+			addr := m.Addr
+			if ip := net.ParseIP(addr); ip != nil && ip.IsLoopback() {
+				addr = c.roomHost
+			}
+			v, err := startViewer(c.dataDir, c.id, addr, m.Cert)
+			if err != nil {
+				c.status = err.Error()
+			}
+			c.viewer = v
+		}
+	}
+	return false
+}
+
+func certsOf(members []Member) string {
+	var b strings.Builder
+	for _, m := range members {
+		b.WriteString(m.Cert)
+	}
+	return b.String()
+}
+
+// post sends a room request and decodes the JSON answer into out (if not nil).
+func (c *Controller) post(base, path string, in roomRequest, out any) error {
+	body, _ := json.Marshal(in)
+	resp, err := c.httpClient.Post(base+path, "application/json", bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("连不上房间: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return errors.New(strings.TrimSpace(string(msg)))
+	}
+	if out == nil {
+		return nil
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// localIPs lists this machine's IPv4 addresses (LAN and Tailscale) for the owner to hand out.
+func localIPs() []string {
+	var ips []string
+	addrs, _ := net.InterfaceAddrs()
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil && !n.IP.IsLoopback() && !n.IP.IsLinkLocalUnicast() {
+			ips = append(ips, n.IP.String())
+		}
+	}
+	return ips
+}

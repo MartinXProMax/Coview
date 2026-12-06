@@ -1,0 +1,9 @@
+//go:build !windows
+
+package main
+
+import "os/exec"
+
+// CoView only ships for Windows; these stubs let the room logic build and test elsewhere.
+func hideConsole(*exec.Cmd)  {}
+func listWindows() []Window { return nil }
