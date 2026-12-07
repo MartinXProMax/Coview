@@ -12,6 +12,8 @@ type Prefs struct {
 	JoinAddr   string `json:"joinAddr"`   // the room address that last worked
 	ShareApp   string `json:"shareApp"`   // program of the window last shared, such as vlc.exe
 	ShareTitle string `json:"shareTitle"` // and its title, to pick the same one of its windows
+	Theme      string `json:"theme"`      // 外观: "" follows Windows, or light or dark
+	InviteShut bool   `json:"inviteShut"` // the owner folded the invite card away
 }
 
 func prefsFile(dataDir string) string { return filepath.Join(dataDir, "prefs.json") }

@@ -1,0 +1,211 @@
+package main
+
+import (
+	"time"
+	"unicode"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+// The look of design/ui-draft.html: neutral surfaces, one blue accent, red only for live and
+// sharing. Each color is a light/dark pair, so every element follows the window's theme.
+var (
+	cBg          = s.LightDark(s.Hex("#f3f3f5"), s.Hex("#0b0c0f"))
+	cBg1         = s.LightDark(s.Hex("#fafafb"), s.Hex("#101115"))
+	cSurface     = s.LightDark(s.Hex("#ffffff"), s.Hex("#15171c"))
+	cSurface2    = s.LightDark(s.Hex("#f0f0f3"), s.Hex("#1c1e24"))
+	cSurface3    = s.LightDark(s.Hex("#e5e5ea"), s.Hex("#25282f"))
+	cField       = s.LightDark(s.Hex("#ffffff"), s.Hex("#0d0e12"))
+	cLine        = s.LightDark(s.RGBA(16, 18, 27, .08), s.RGBA(255, 255, 255, .07))
+	cLine2       = s.LightDark(s.RGBA(16, 18, 27, .14), s.RGBA(255, 255, 255, .12))
+	cText        = s.LightDark(s.Hex("#16171b"), s.Hex("#ececef"))
+	cText2       = s.LightDark(s.Hex("#565a64"), s.Hex("#a3a6ae"))
+	cText3       = s.LightDark(s.Hex("#6a6e78"), s.Hex("#878b95"))
+	cPrimary     = s.LightDark(s.Hex("#16171b"), s.Hex("#ececef"))
+	cPrimaryFg   = s.LightDark(s.Hex("#ffffff"), s.Hex("#0b0c0f"))
+	cPrimaryHov  = s.LightDark(s.Hex("#2b2d33"), s.Hex("#ffffff"))
+	cAccent      = s.LightDark(s.Hex("#2f6bff"), s.Hex("#5b8cff"))
+	cAccentTint  = s.LightDark(s.RGBA(47, 107, 255, .15), s.RGBA(91, 140, 255, .15))
+	cAccentTint2 = s.LightDark(s.RGBA(47, 107, 255, .22), s.RGBA(91, 140, 255, .22))
+	cDanger      = s.LightDark(s.Hex("#d63a3a"), s.Hex("#ff6b6b"))
+	cDangerTint  = s.LightDark(s.RGBA(214, 58, 58, .12), s.RGBA(255, 107, 107, .12))
+	cDangerLine  = s.LightDark(s.RGBA(214, 58, 58, .35), s.RGBA(255, 107, 107, .35))
+	cLive        = s.LightDark(s.Hex("#e5484d"), s.Hex("#ff4d55"))
+	cLiveText    = s.LightDark(s.Hex("#c4252c"), s.Hex("#ff8a8f"))
+	cLiveTint    = s.LightDark(s.RGBA(229, 72, 77, .13), s.RGBA(255, 77, 85, .13))
+	cLiveLine    = s.LightDark(s.RGBA(229, 72, 77, .25), s.RGBA(255, 77, 85, .25))
+	cOkText      = s.LightDark(s.Hex("#18884a"), s.Hex("#6fe3a6"))
+	cWarnText    = s.LightDark(s.Hex("#8a5800"), s.Hex("#f5c26b"))
+	cWarnTint    = s.LightDark(s.RGBA(245, 165, 36, .14), s.RGBA(245, 165, 36, .1))
+	cWarnLine    = s.RGBA(245, 165, 36, .3)
+	cShadowPop   = s.LightDark(s.RGBA(16, 18, 27, .28), s.RGBA(0, 0, 0, .7))
+	cScrim       = s.LightDark(s.RGBA(16, 18, 27, .32), s.RGBA(0, 0, 0, .55))
+)
+
+// themes gives the built-in widgets (switches, selects, sliders, the code boxes) the same colors.
+func themes() (light, dark *ui.Theme) {
+	make := func(t *ui.Theme, dark bool) *ui.Theme {
+		pick := func(l, d string) s.Color {
+			if dark {
+				return s.Hex(d)
+			}
+			return s.Hex(l)
+		}
+		t.Background = pick("#f3f3f5", "#0b0c0f")
+		t.Surface = pick("#ffffff", "#0d0e12")
+		t.SurfaceHover = pick("#f0f0f3", "#1c1e24")
+		t.SurfacePressed = pick("#e5e5ea", "#25282f")
+		t.Text = pick("#16171b", "#ececef")
+		t.TextMuted = pick("#6a6e78", "#878b95")
+		t.Accent = pick("#2f6bff", "#5b8cff")
+		t.AccentHover = pick("#2a60e6", "#6f9aff")
+		t.AccentPressed = pick("#2455cc", "#4a7ae6")
+		t.AccentText = s.Hex("#ffffff")
+		t.Danger = pick("#d63a3a", "#ff6b6b")
+		t.Focus = t.Accent
+		t.Radius = 8
+		t.FontSize = 14
+		t.Font = "Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI, PingFang SC, Noto Sans CJK SC"
+		if dark {
+			t.Border = s.RGBA(255, 255, 255, .12)
+			t.BorderStrong = s.RGBA(255, 255, 255, .2)
+			t.Inverse, t.InverseText = s.Hex("#25282f"), s.Hex("#ececef")
+		} else {
+			t.Border = s.RGBA(16, 18, 27, .14)
+			t.BorderStrong = s.RGBA(16, 18, 27, .24)
+			t.Inverse, t.InverseText = s.Hex("#16171b"), s.Hex("#ffffff")
+		}
+		return t
+	}
+	return make(ui.LightTheme(), false), make(ui.DarkTheme(), true)
+}
+
+const mono = "Cascadia Mono, Consolas, monospace"
+
+var (
+	quick  = &ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}}
+	easeUI = ui.CubicBezier(.23, 1, .32, 1)
+	press  = &ui.Transition{Animation: ui.Animation{Duration: 160 * time.Millisecond, Ease: easeUI}}
+
+	// Buttons: scale on press so every click is felt
+	btn = s.Of(s.Height(36), s.Padding(0, 14), s.Gap(8), s.Radius(8), s.BorderWidth(1), s.BorderColor(cLine2),
+		s.Background(cSurface2), s.TextColor(cText), s.FontWeight(s.Medium), s.NoWrap(true), s.Justify(s.Center),
+		s.Cursor(s.CursorPointer), ui.Animate(press),
+		s.Hover(s.Background(cSurface3)), s.Pressed(s.Scale(.97)))
+	btnPrimary = s.Of(btn, s.Background(cPrimary), s.TextColor(cPrimaryFg), s.BorderColor(s.Transparent),
+		s.Hover(s.Background(cPrimaryHov)))
+	btnGhost = s.Of(btn, s.Background(s.Transparent), s.BorderColor(s.Transparent), s.TextColor(cText2),
+		s.Hover(s.Background(cSurface2), s.TextColor(cText)))
+	btnDanger = s.Of(btn, s.Background(s.Transparent), s.TextColor(cDanger), s.BorderColor(cDangerLine),
+		s.Hover(s.Background(cDangerTint)))
+	btnLg    = s.Of(s.Height(42), s.Padding(0, 20), s.FontSize(15))
+	iconBtn  = s.Of(s.Width(36), s.Height(36), s.NoShrink(true), s.Justify(s.Center), s.Radius(8), s.TextColor(cText2), s.Cursor(s.CursorPointer), ui.Animate(press), s.Hover(s.Background(cSurface2), s.TextColor(cText)), s.Pressed(s.Scale(.95)))
+	iconBtnS = s.Of(iconBtn, s.Width(28), s.Height(28))
+	iconOn   = s.Of(s.TextColor(cAccent), s.Background(cAccentTint), s.Hover(s.Background(cAccentTint2), s.TextColor(cAccent)))
+
+	// Fields
+	field      = s.Of(s.Height(38), s.Width(s.Fill), s.Padding(0, 12), s.Radius(8), s.Background(cField), s.BorderWidth(1), s.BorderColor(cLine2), s.TextColor(cText), ui.Animate(quick), s.Focused(s.BorderColor(cAccent), s.Shadow(s.BoxShadow{Spread: 3, Color: cAccentTint})))
+	fieldLabel = s.Of(s.FontSize(13), s.TextColor(cText2), s.FontWeight(s.Medium))
+	hint       = s.Of(s.FontSize(12), s.TextColor(cText3))
+
+	card    = s.Of(s.Background(cSurface), s.BorderWidth(1), s.BorderColor(cLine), s.Radius(14), s.Padding(20), s.Gap(16))
+	h2      = s.Of(s.FontSize(16), s.FontWeight(s.Semibold))
+	h3      = s.Of(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(cText3))
+	muted   = s.Of(s.FontSize(13), s.TextColor(cText2))
+	tag     = s.Of(s.FontSize(11), s.LineHeight(18.0/11), s.Padding(0, 6), s.Radius(5), s.Background(cSurface3), s.TextColor(cText2), s.FontWeight(s.Medium), s.NoWrap(true))
+	tagLive = s.Of(tag, s.Background(cLiveTint), s.TextColor(cLiveText), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5))
+	dot     = s.Of(s.Width(6), s.Height(6), s.Radius(3), s.Background(cLive))
+	chip    = s.Of(s.FontSize(12), s.LineHeight(22.0/12), s.Padding(0, 8), s.Radius(6), s.Background(cSurface2), s.TextColor(cText2), s.NoWrap(true))
+	ellips  = s.Of(s.SingleLine(true), s.MinWidth(0))
+)
+
+// Icons are Lucide's, the set the draft used, drawn in the text color.
+func lucide(body string) *ui.SVG {
+	return ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">` + body + `</svg>`))
+}
+
+var (
+	icChevron    = lucide(`<path d="m6 9 6 6 6-6"/>`)
+	icX          = lucide(`<path d="M18 6 6 18"/><path d="m6 6 12 12"/>`)
+	icCheck      = lucide(`<path d="M20 6 9 17l-5-5"/>`)
+	icCopy       = lucide(`<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>`)
+	icFullscreen = lucide(`<path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/>`)
+	icVol        = lucide(`<path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a10 10 0 0 1 0 14"/>`)
+	icMute       = lucide(`<path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="m22 9-6 6"/><path d="m16 9 6 6"/>`)
+	icPopout     = lucide(`<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>`)
+	icPopin      = lucide(`<rect width="18" height="14" x="3" y="5" rx="2"/><path d="M11 15h6v-4"/><path d="m17 15-5-5"/>`)
+	icFocus      = lucide(`<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/><path d="m8 9 3 3-3 3"/>`)
+	icUnfocus    = lucide(`<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/><path d="m11 9-3 3 3 3"/>`)
+	icPin        = lucide(`<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>`)
+	icSliders    = lucide(`<path d="M4 21v-7"/><path d="M4 10V3"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M20 21v-5"/><path d="M20 12V3"/><path d="M1 14h6"/><path d="M9 8h6"/><path d="M17 16h6"/>`)
+	icMonitor    = lucide(`<rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/>`)
+	icCast       = lucide(`<path d="M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/><path d="M2 12a9 9 0 0 1 8 8"/><path d="M2 16a5 5 0 0 1 4 4"/><path d="M2 20h.01"/>`)
+	icRefresh    = lucide(`<path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>`)
+	icLeave      = lucide(`<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>`)
+	icKick       = lucide(`<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 11h-6"/>`)
+	icStop       = lucide(`<circle cx="12" cy="12" r="10"/><rect width="6" height="6" x="9" y="9" rx="1"/>`)
+	icPlus       = lucide(`<path d="M12 5v14"/><path d="M5 12h14"/>`)
+	icHistory    = lucide(`<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>`)
+	icAlert      = lucide(`<circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/>`)
+	icArrow      = lucide(`<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>`)
+	icHourglass  = lucide(`<path d="M5 22h14"/><path d="M5 2h14"/><path d="M17 22v-4.17a2 2 0 0 0-.59-1.42L12 12l-4.41 4.41A2 2 0 0 0 7 17.83V22"/><path d="M7 2v4.17a2 2 0 0 0 .59 1.42L12 12l4.41-4.41A2 2 0 0 0 17 6.17V2"/>`)
+)
+
+// icon is an SVG icon of size DIPs.
+func icon(svg *ui.SVG, size float32) ui.Element {
+	return ui.Icon(svg).Style(s.Width(size), s.Height(size))
+}
+
+// button is the house button: style is btn, btnPrimary, btnGhost or btnDanger, plus any extras.
+func button(label any, ic *ui.SVG, style ...s.Attr) ui.Element {
+	b := ui.ButtonBase().Style(style...)
+	b.Children(func() {
+		if ic != nil {
+			icon(ic, 16)
+		}
+		switch l := label.(type) {
+		case string:
+			if l != "" {
+				ui.Text(l).Style(ellips)
+			}
+		case func() string:
+			ui.Text(l).Style(ellips)
+		}
+	})
+	return b
+}
+
+// iconButton is a square button showing only an icon, named for assistive technology and its tooltip.
+func iconButton(ic *ui.SVG, name string, small bool) ui.Element {
+	st, size := iconBtn, float32(18)
+	if small {
+		st, size = iconBtnS, 16
+	}
+	b := ui.ButtonBase().Label(name).Tooltip(name).Style(st)
+	b.Children(func() { icon(ic, size) })
+	return b
+}
+
+// avatar is a member's initial on a steady color made from their name.
+func avatar(name func() string, size float32) ui.Element {
+	hue := func() float32 {
+		h := 17
+		for _, r := range name() {
+			h = (h*31 + int(r)) % 360
+		}
+		return float32(h)
+	}
+	return ui.Box().Style(s.Width(size), s.Height(size), s.NoShrink(true), s.Radius(size/2), s.Align(s.Center), s.Justify(s.Center),
+		s.FontSize(size*13/30), s.FontWeight(s.Semibold),
+		s.Background(func() s.Color { h := hue(); return s.LightDark(s.Oklch(.93, .04, h), s.Oklch(.34, .06, h)) }),
+		s.TextColor(func() s.Color { h := hue(); return s.LightDark(s.Oklch(.45, .11, h), s.Oklch(.9, .08, h)) })).
+		Children(func() {
+			ui.Text(func() string {
+				for _, r := range name() {
+					return string(unicode.ToUpper(r))
+				}
+				return "?"
+			})
+		})
+}

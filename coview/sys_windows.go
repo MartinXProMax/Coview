@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/binary"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +17,7 @@ var (
 	procIsWindowVisible       = user32.NewProc("IsWindowVisible")
 	procGetWindowTextW        = user32.NewProc("GetWindowTextW")
 	procGetWindowLongPtrW     = user32.NewProc("GetWindowLongPtrW")
+	procGetDpiForWindow       = user32.NewProc("GetDpiForWindow")
 	procGetWindow             = user32.NewProc("GetWindow")
 	procGetWindowThreadPID    = user32.NewProc("GetWindowThreadProcessId")
 	procIsWindow              = user32.NewProc("IsWindow")
@@ -78,7 +80,7 @@ func findSDLWindow(hwnd, _ uintptr) uintptr {
 // physical pixels of parent's client area). With parent 0 it makes it a window of its own again,
 // titled and kept above other windows or not. Moonlight only rescales the picture when its window
 // changes size, so this never interrupts the stream.
-func placeViewer(hwnd, parent uintptr, r [4]int32, title string, onTop bool) {
+func placeViewer(hwnd, parent uintptr, stage [4]float32, title string, onTop bool) {
 	const (
 		gwlStyle           = ^uintptr(15) // GWL_STYLE = -16
 		wsChild            = 0x40000000
@@ -92,6 +94,13 @@ func placeViewer(hwnd, parent uintptr, r [4]int32, title string, onTop bool) {
 		swpShowWindow      = 0x40
 		swpHideWindow      = 0x80
 	)
+	var r [4]int32 // the stage in physical pixels of parent's client area
+	if parent != 0 {
+		dpi, _, _ := procGetDpiForWindow.Call(parent)
+		for i, v := range stage {
+			r[i] = int32(math.Round(float64(v) * float64(dpi) / 96))
+		}
+	}
 	style, _, _ := procGetWindowLongPtrW.Call(hwnd, gwlStyle)
 	if parent != 0 && r[2] <= 0 {
 		// The page has no stage now (not laid out yet, or something covers it): keep the picture out of sight

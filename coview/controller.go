@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,8 +17,6 @@ import (
 	"sync"
 	"time"
 	"unicode"
-
-	"github.com/egoist/mygo"
 )
 
 // sunshineHTTP is Sunshine's default GameStream HTTP port; the share is "ready" once it answers.
@@ -33,7 +30,6 @@ type Window struct {
 	HWND  int64  `json:"hwnd"`
 	Title string `json:"title"`
 	App   string `json:"app"`
-	Icon  string `json:"icon,omitempty"` // the program's icon as a data URL, in the window picker
 	pid   uint32
 	path  string // the program's file
 }
@@ -86,17 +82,16 @@ type Controller struct {
 	viewerSeq    int // share the viewer was started for
 	volume       int // 0-100, also in viewer\volume where Moonlight reads it
 	onTop        bool
-	playback     Playback // stream settings for the next viewer; also in playback.json
-	viewerTitle  string   // names the viewer window after what it shows, when it is a window of its own
-	mainHWND     uintptr  // CoView's own window, which the viewer plays inside (Playback.Embed)
-	stage        [4]int32 // where on the page it plays: x, y, width, height in physical pixels; 0 = not laid out
+	playback     Playback   // stream settings for the next viewer; also in playback.json
+	viewerTitle  string     // names the viewer window after what it shows, when it is a window of its own
+	mainHWND     uintptr    // CoView's own window, which the viewer plays inside (Playback.Embed)
+	stage        [4]float32 // where in the window it plays: x, y, width, height in DIPs; 0 = not laid out
 	place        chan struct{}
 	firewallOnce sync.Once // asked Windows to let other PCs in, see openFirewall
 	hostname     string
 	httpClient   http.Client
 	prefs        Prefs            // also in prefs.json
 	alert        func(msg string) // tells the user of news in the room while CoView is in the background
-	icons        sync.Map         // program file -> icon data URL, for the window picker
 }
 
 func NewController(dataDir string, id Identity) *Controller {
@@ -226,6 +221,20 @@ func firstAnswering(addrs []string) string {
 }
 
 // remember changes and saves the prefs. Call with c.mu held.
+// savedPrefs is what CoView remembers, for the window to start from.
+func (c *Controller) savedPrefs() Prefs {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.prefs
+}
+
+// setPref changes what CoView remembers, from the window.
+func (c *Controller) setPref(change func(*Prefs)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.remember(change)
+}
+
 func (c *Controller) remember(change func(*Prefs)) {
 	change(&c.prefs)
 	writePrefs(c.dataDir, c.prefs) // only a convenience: not worth failing over
@@ -271,41 +280,8 @@ func (c *Controller) leave(status string) {
 	c.gen++
 }
 
-// ListWindows lists the windows the user can share, with their programs' icons.
-func (c *Controller) ListWindows() []Window {
-	ws := listWindows()
-	for i := range ws {
-		ws[i].Icon = c.icon(ws[i].path)
-	}
-	return ws
-}
-
-// icon is the icon of the program file as a data URL, or "" if it has none.
-func (c *Controller) icon(path string) string {
-	if path == "" {
-		return ""
-	}
-	if s, ok := c.icons.Load(path); ok {
-		return s.(string)
-	}
-	s := ""
-	if png, err := mygo.Shell.FileIcon(path, 32); err == nil {
-		s = "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)
-	}
-	c.icons.Store(path, s)
-	return s
-}
-
-// CopyText puts text on the clipboard (the room invite).
-func (c *Controller) CopyText(text string) { mygo.Clipboard.WriteText(text) }
-
-// SetTheme follows the page's 外观 choice (system, light or dark) in the window buttons, menus and dialogs.
-func (c *Controller) SetTheme(pref string) {
-	switch s := mygo.ThemeSource(pref); s {
-	case mygo.ThemeSystem, mygo.ThemeLight, mygo.ThemeDark:
-		mygo.Theme.SetSource(s)
-	}
-}
+// ListWindows lists the windows the user can share.
+func (c *Controller) ListWindows() []Window { return listWindows() }
 
 // closeWarning says what closing CoView would end for others, or "" if nothing.
 func (c *Controller) closeWarning() string {
@@ -489,7 +465,7 @@ func (c *Controller) placer() {
 		}
 		parent, stage, title, onTop := c.mainHWND, c.stage, c.viewerTitle, c.onTop
 		if !c.playback.Embed {
-			parent, stage = 0, [4]int32{}
+			parent, stage = 0, [4]float32{}
 		} else {
 			title, onTop = "", false
 		}
@@ -520,11 +496,11 @@ func (c *Controller) endViewer() {
 	c.viewer.kill()
 }
 
-// SetStage tells where the page shows the picture: x, y, width and height in physical pixels of
-// the window's client area; all 0 when it shows none.
-func (c *Controller) SetStage(x, y, width, height int32) {
+// SetStage tells where the window shows the picture: x, y, width and height in DIPs of its
+// content; all 0 when it shows none.
+func (c *Controller) SetStage(x, y, width, height float32) {
 	c.mu.Lock()
-	c.stage = [4]int32{x, y, width, height}
+	c.stage = [4]float32{x, y, width, height}
 	c.mu.Unlock()
 	c.kick()
 }

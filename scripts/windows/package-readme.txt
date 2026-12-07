@@ -6,7 +6,6 @@
 - Windows 11，或 Windows 10 2004 及以上，64 位。
 - 要共享画面的一方需要能硬件编码的显卡（NVIDIA、AMD 或 Intel 核显）。
 - 只单独录被共享程序的声音需要 Windows 11；更早的系统会录整台电脑的声音。
-- 界面要用 Microsoft Edge WebView2 运行库（Windows 11 自带）。缺的话 CoView 会弹窗给出下载页面。
 
 【两台电脑怎么连上】
 - 在同一个路由器/WiFi 下：直接用。
