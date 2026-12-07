@@ -48,3 +48,9 @@ gh release upload vx.y.z --repo MartinXProMax/Coview update-windows-amd64.json
 ```
 
 只有用安装包装的 CoView 会自动更新；绿色版和 `go build` 出来的不会。
+
+## 许可证
+
+CoView 以 [GNU 通用公共许可证第 3 版（GPL-3.0）](LICENSE) 发布。
+
+共享端改自 [Sunshine](https://github.com/LizardByte/Sunshine)，观看端改自 [Moonlight](https://github.com/moonlight-stream/moonlight-qt)。这两个项目也都是 GPL-3.0，修改版放在 [MartinXProMax/Sunshine](https://github.com/MartinXProMax/Sunshine) 和 [MartinXProMax/moonlight-qt](https://github.com/MartinXProMax/moonlight-qt) 的 `coview-m1` 分支上，本仓库通过子模块引用它们。每个版本都有同名标签，用 `git clone --recursive --branch vX.Y.Z` 就能拿到这个版本的全部源码。安装包里的 `licenses` 文件夹附有第三方库的许可说明。

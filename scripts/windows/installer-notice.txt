@@ -1,5 +1,7 @@
 ﻿CoView 用到的开源软件
 
+CoView 以 GNU 通用公共许可证第 3 版（GPL-3.0）发布，许可全文见 CoView-LICENSE.txt。
+
 源代码
 CoView 的完整源代码在 https://github.com/MartinXProMax/Coview ，包括构建脚本（scripts\windows）。每个版本都有同名标签，例如 v0.2.3。下面这条命令会把某个版本的源码，连同修改过的共享端和观看端，一起下载下来：
   git clone --recursive --branch v0.2.3 https://github.com/MartinXProMax/Coview

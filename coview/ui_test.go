@@ -84,7 +84,7 @@ func TestScenes(t *testing.T) {
 
 	expect("lobby", "和朋友一起看", "创建房间", "加入房间", "房间口令")
 	tt.Click("设置")
-	expect("settings", "外观", "跟随系统", "均衡", "垂直同步", "检查更新")
+	expect("settings", "外观", "跟随系统", "均衡", "垂直同步", "检查更新", "源代码", "以 GPL-3.0 发布")
 	tt.Click("关闭设置")
 
 	// the owner, with friends in the room and nobody sharing yet

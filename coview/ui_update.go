@@ -32,6 +32,9 @@ type updateUI struct {
 // releasesURL has the installers, for when CoView cannot replace its own files.
 const releasesURL = "https://github.com/MartinXProMax/Coview/releases/latest"
 
+// sourceURL is CoView's source, with the modified Sunshine and Moonlight as submodules.
+const sourceURL = "https://github.com/MartinXProMax/Coview"
+
 func (u *coviewUI) initUpdates() {
 	u.update = ui.NewSignal[*mygo.Update](nil)
 	u.updateOn, u.installing, u.checking, u.denied = ui.NewSignal(false), ui.NewSignal(false), ui.NewSignal(false), ui.NewSignal(false)
@@ -279,5 +282,10 @@ func (u *coviewUI) aboutRows() {
 				u.checkUpdate(true)
 			})
 		})
+	})
+	// GPL-3.0's "Appropriate Legal Notices": the license, no warranty, and where the source is.
+	ui.Row().Style(s.Justify(s.SpaceBetween), s.Gap(12), s.Padding(9, 0)).Children(func() {
+		ui.Text("CoView 是自由软件，以 GPL-3.0 发布，不提供任何担保。共享端改自 Sunshine，观看端改自 Moonlight。").Style(hint, s.MinWidth(0), s.Shrink(1))
+		button("源代码", nil, btn, s.Height(32), s.FontSize(13), s.NoShrink(true)).OnClick(func() { go mygo.Shell.OpenExternal(sourceURL) })
 	})
 }

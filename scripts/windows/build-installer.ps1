@@ -28,6 +28,7 @@ try {
 if (Test-Path $Licenses) { Remove-Item -Recurse -Force $Licenses }
 New-Item -ItemType Directory -Force -Path $Licenses | Out-Null
 Copy-Item "$PSScriptRoot\installer-notice.txt" "$Licenses\README.txt"
+Copy-Item "$Root\LICENSE" "$Licenses\CoView-LICENSE.txt"
 Copy-Item "$Root\Sunshine\LICENSE" "$Licenses\Sunshine-LICENSE.txt"
 Copy-Item "$Root\moonlight-qt\LICENSE" "$Licenses\Moonlight-LICENSE.txt"
 Copy-Item "$PSScriptRoot\licenses\*" $Licenses
