@@ -19,14 +19,26 @@ try {
     # Downloads MyGo first if this PC has not built CoView before (go list -m would give no folder then)
     $MyGo = (go mod download -json github.com/egoist/mygo) -join "`n" | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or -not $MyGo.Dir) { throw 'downloading MyGo failed' }
-    $MyGoDir, $MyGoVersion = $MyGo.Dir, $MyGo.Version
+    $MyGoVersion = $MyGo.Version
+    # The Go modules CoView.exe is built from (std packages print empty lines), for their license files
+    $GoModules = go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}}|{{.Dir}}{{end}}{{end}}' . | Where-Object { $_ } | Sort-Object -Unique
+    if ($LASTEXITCODE -ne 0) { throw 'listing the Go modules failed' }
+    $GoRoot = go env GOROOT
 } finally { Pop-Location }
 if (Test-Path $Licenses) { Remove-Item -Recurse -Force $Licenses }
 New-Item -ItemType Directory -Force -Path $Licenses | Out-Null
 Copy-Item "$PSScriptRoot\installer-notice.txt" "$Licenses\README.txt"
 Copy-Item "$Root\Sunshine\LICENSE" "$Licenses\Sunshine-LICENSE.txt"
 Copy-Item "$Root\moonlight-qt\LICENSE" "$Licenses\Moonlight-LICENSE.txt"
-Copy-Item "$MyGoDir\LICENSE" "$Licenses\MyGo-LICENSE.txt"
+Copy-Item "$PSScriptRoot\licenses\*" $Licenses
+$GoLicenses = New-Item -ItemType Directory -Force -Path (Join-Path $Licenses 'go')
+Copy-Item (Join-Path $GoRoot 'LICENSE') "$GoLicenses\Go-LICENSE.txt"
+foreach ($m in $GoModules) {
+    $path, $dir = $m -split '\|', 2
+    $files = Get-ChildItem -LiteralPath $dir -File | Where-Object Name -Match '^(LICEN[CS]E|COPYING|NOTICE)'
+    if (-not $files) { throw "no license file in the Go module $path" }
+    foreach ($f in $files) { Copy-Item $f.FullName (Join-Path $GoLicenses (($path -replace '/', '_') + '-' + $f.BaseName + '.txt')) }
+}
 
 Write-Host "[3/3] mygo build ${MyGoVersion}: compile CoView.exe and make the installer"
 # The key that signs updates (mygo keygen), in .update-keys, which git ignores. Without it the installer is
