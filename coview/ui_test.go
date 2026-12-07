@@ -13,6 +13,21 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func TestVersionLess(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		less bool
+	}{{"0.2.2", "0.2.3", true}, {"0.2.3", "0.2.3", false}, {"0.2.10", "0.2.9", false}, {"0.2", "0.2.1", true}, {"1.0.0", "0.9.9", false},
+		{"", "0.2.3", true}, {"0.2.3", "", false}, {"", "", false}} {
+		if versionLess(c.a, c.b) != c.less {
+			t.Errorf("versionLess(%q, %q) = %v", c.a, c.b, !c.less)
+		}
+	}
+	if n := newestIn(&RoomState{Members: []Member{{Version: "0.2.3"}, {}, {Version: "0.2.10"}}}); n != "0.2.10" {
+		t.Errorf("newestIn = %q", n)
+	}
+}
+
 func TestParseInvite(t *testing.T) {
 	v := View{Room: &RoomState{Name: "周五电影夜"}, LocalIPs: []string{"192.168.1.20", "100.64.0.3"}, Passcode: "042917"}
 	addr, code, ok := parseInvite(inviteText(v))
@@ -98,10 +113,11 @@ func TestScenes(t *testing.T) {
 	ctrl.mu.Lock()
 	ctrl.room = nil
 	ctrl.state = &RoomState{Name: "周五电影夜", AllowAll: true, You: "b", Share: &Share{Seq: 1, MemberID: "a", Title: "Elden Ring", Ready: true},
-		Members: []Member{{ID: "a", Name: "Heaney", Owner: true}, {ID: "b", Name: "小明"}}}
+		Members: []Member{{ID: "a", Name: "Heaney", Owner: true, Version: "0.2.3"}, {ID: "b", Name: "小明"}}}
 	ctrl.mu.Unlock()
 	u.refresh() // now, not at the next poll: the Tester's clock is not the poller's
-	expect("room-member", "Heaney", "离开房间")
+	// the owner runs a newer CoView than this test build, which has no version
+	expect("room-member", "Heaney", "离开房间", "房间里有人用的是 CoView 0.2.3，你的是 开发版。大家版本一致时最稳，建议更新。", "更新 CoView", "旧版本")
 
 	tt.Resize(560, 760)
 	expect("room-narrow", "周五电影夜")

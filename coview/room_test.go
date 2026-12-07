@@ -43,9 +43,10 @@ func TestRoomShareLockAndHeartbeat(t *testing.T) {
 	if err := call("/share", roomRequest{Token: b, Action: "ready"}, &st); err != nil || !st.Share.Ready || len(st.Members) != 2 {
 		t.Fatalf("ready: %v %+v", err, st)
 	}
-	// A watching member's stats ride on its heartbeat, so the sharer can see them.
-	call("/state", roomRequest{Token: owner, Stats: "60 帧/秒"}, nil)
-	if err := call("/state", roomRequest{Token: b}, &st); err != nil || st.Members[0].Stats != "60 帧/秒" || st.Members[1].Stats != "" {
+	// A watching member's stats and every member's version ride on its heartbeat, so the room sees them.
+	call("/state", roomRequest{Token: owner, Stats: "60 帧/秒", Version: "0.2.3"}, nil)
+	if err := call("/state", roomRequest{Token: b}, &st); err != nil || st.Members[0].Stats != "60 帧/秒" || st.Members[1].Stats != "" ||
+		st.Members[0].Version != "0.2.3" || st.Members[1].Version != "" {
 		t.Fatalf("stats: %v %+v", err, st.Members)
 	}
 

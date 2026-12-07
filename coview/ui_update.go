@@ -6,6 +6,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -125,6 +127,68 @@ func (u *coviewUI) installFailed(err error) {
 }
 
 func appVersion() string { return firstNonEmpty(mygo.App.Version(), "开发版") }
+
+// versionLess reports whether CoView version a is older than b. "" (before 0.2.3, or a dev build) is older than any.
+func versionLess(a, b string) bool {
+	if a == "" || b == "" {
+		return a == "" && b != ""
+	}
+	as, bs := strings.Split(a, "."), strings.Split(b, ".")
+	for i := range max(len(as), len(bs)) {
+		var x, y int
+		if i < len(as) {
+			x, _ = strconv.Atoi(as[i])
+		}
+		if i < len(bs) {
+			y, _ = strconv.Atoi(bs[i])
+		}
+		if x != y {
+			return x < y
+		}
+	}
+	return false
+}
+
+// newestIn is the newest CoView version among the room's members.
+func newestIn(r *RoomState) string {
+	newest := ""
+	if r != nil {
+		for _, m := range r.Members {
+			if versionLess(newest, m.Version) {
+				newest = m.Version
+			}
+		}
+	}
+	return newest
+}
+
+// versionNotice asks to update while someone in the room runs a newer CoView than this one.
+func (u *coviewUI) versionNotice() {
+	newer := func() string {
+		if n := newestIn(u.v.Get().Room); versionLess(mygo.App.Version(), n) {
+			return n
+		}
+		return ""
+	}
+	ui.Show(func() bool { return newer() != "" }, func() {
+		ui.Column().Style(s.Gap(10), s.Padding(12, 14), s.Radius(12), s.FontSize(13), s.Background(cWarnTint), s.TextColor(cWarnText),
+			s.BorderWidth(1), s.BorderColor(cWarnLine)).Children(func() {
+			ui.Text(func() string {
+				return "房间里有人用的是 CoView " + newer() + "，你的是 " + appVersion() + "。大家版本一致时最稳，建议更新。"
+			})
+			button("更新 CoView", nil, btn, s.Height(32), s.FontSize(13), s.Width(s.Fill)).OnClick(func() {
+				switch {
+				case !mygo.Updater.Enabled(): // a portable copy or a dev build: only a new download updates it
+					go mygo.Shell.OpenExternal(releasesURL)
+				case u.update.Peek() != nil:
+					u.updateOn.Set(true)
+				default:
+					u.checkUpdate(true)
+				}
+			})
+		})
+	})
+}
 
 // updatePill is the header's 有新版本, once a check found one.
 func (u *coviewUI) updatePill(small func() bool) {

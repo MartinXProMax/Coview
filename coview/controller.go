@@ -17,6 +17,8 @@ import (
 	"sync"
 	"time"
 	"unicode"
+
+	"github.com/egoist/mygo"
 )
 
 // sunshineHTTP is Sunshine's default GameStream HTTP port; the share is "ready" once it answers.
@@ -584,7 +586,7 @@ func (c *Controller) tick() {
 		return
 	}
 	var st RoomState
-	err := c.post(url, "/state", roomRequest{Token: token, Stats: watching}, &st)
+	err := c.post(url, "/state", roomRequest{Token: token, Stats: watching, Version: mygo.App.Version()}, &st)
 
 	c.mu.Lock()
 	defer c.mu.Unlock()

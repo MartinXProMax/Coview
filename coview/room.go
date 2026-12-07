@@ -28,6 +28,8 @@ type Member struct {
 	Cert  string `json:"cert"`
 	Owner bool   `json:"owner"`
 	Stats string `json:"stats,omitempty"` // how its viewer is doing, while it watches
+	// Version is its CoView's, so a room can tell who should update; "" before 0.2.3, or in a dev build.
+	Version string `json:"version,omitempty"`
 
 	token string
 	seen  time.Time
@@ -172,7 +174,8 @@ type roomRequest struct {
 	Cert     string `json:"cert"`
 	Action   string `json:"action"` // share: start | ready | title | stop
 	Title    string `json:"title"`
-	Stats    string `json:"stats"` // state: the caller's viewer stats, "" when not watching
+	Stats    string `json:"stats"`   // state: the caller's viewer stats, "" when not watching
+	Version  string `json:"version"` // state: the caller's CoView version
 }
 
 // Handler serves the room API: POST /join, /state (also the heartbeat), /share, /leave.
@@ -201,7 +204,7 @@ func (r *Room) Handler() http.Handler {
 		json.NewEncoder(w).Encode(map[string]string{"token": m.token, "id": m.ID})
 	})
 	mux.HandleFunc("POST /state", r.withMember(func(m *Member, in roomRequest) (any, int, string) {
-		m.Stats = in.Stats
+		m.Stats, m.Version = in.Stats, in.Version
 		return r.state(m), 0, ""
 	}))
 	mux.HandleFunc("POST /share", r.withMember(func(m *Member, in roomRequest) (any, int, string) {

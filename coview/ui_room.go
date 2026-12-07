@@ -311,6 +311,7 @@ func (u *coviewUI) side(stacked func() bool) {
 		}
 		return s.Of(s.Width(340), s.NoShrink(true), s.BorderWidth(0, 0, 0, 1), s.BorderColor(cLine), s.Overflow(s.Scroll))
 	})).Children(func() {
+		u.versionNotice()
 		ui.Show(func() bool { return u.v.Get().IsOwner }, u.invite)
 		ui.Column().Children(func() {
 			ui.Row().Style(h3, s.Gap(6), s.Margin(0, 0, 8, 0)).Children(func() {
@@ -409,6 +410,9 @@ func (u *coviewUI) members() {
 							ui.Text("房主").Style(tag)
 						}
 						ui.Show(func() bool { r := u.v.Get().Room; return r != nil && r.You == m.ID }, func() { ui.Text("你").Style(tag) })
+						ui.Show(func() bool { return versionLess(m.Version, newestIn(u.v.Get().Room)) }, func() {
+							ui.Text("旧版本").Style(tag, s.Background(cWarnTint), s.TextColor(cWarnText)).Tooltip("CoView " + firstNonEmpty(m.Version, "0.2.2 或更早") + "，请提醒 TA 更新")
+						})
 					})
 					if m.Stats != "" { // frame rate and latency fit the row; the rest of the stats are in the tooltip
 						parts := strings.Split(m.Stats, " · ")
