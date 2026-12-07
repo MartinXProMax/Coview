@@ -189,7 +189,7 @@ func (u *coviewUI) header() {
 		})
 		ui.Show(func() bool { ph := u.ph.Get(); return ph.LivePill != "" && u.c.Size().Get().Width >= 600 }, func() {
 			ui.Row().Style(s.Gap(8), s.Height(26), s.Padding(0, 10), s.Radius(13), s.FontSize(12.5), s.Background(cLiveTint), s.TextColor(cLiveText), s.NoShrink(true)).Children(func() {
-				ui.Box().Style(s.Width(7), s.Height(7), s.Radius(3.5), s.Background(cLive))
+				liveDot(7)
 				ui.Text(func() string { return u.ph.Get().LivePill }).Style(s.NoWrap(true))
 			})
 		})

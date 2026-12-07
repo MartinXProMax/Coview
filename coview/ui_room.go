@@ -182,7 +182,7 @@ func (u *coviewUI) placeholder() {
 		})
 		ui.Show(func() bool { return ph().Live }, func() {
 			ui.Row().Style(tagLive, s.FontSize(12), s.Padding(2, 8), s.Radius(999), s.Margin(0, 0, 10, 0)).Children(func() {
-				ui.Box().Style(dot)
+				liveDot(6)
 				ui.Text("你正在共享")
 			})
 		})
@@ -417,7 +417,7 @@ func (u *coviewUI) members() {
 				})
 				ui.Show(sharing, func() {
 					ui.Row().Style(tagLive).Children(func() {
-						ui.Box().Style(dot)
+						liveDot(6)
 						ui.Text("共享中")
 					})
 				})
