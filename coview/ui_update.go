@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -22,11 +24,15 @@ type updateUI struct {
 	progress   *ui.Signal[float64] // of the download, 0-1; negative before it starts
 	checking   *ui.Signal[bool]    // a check the user asked for
 	updateMsg  *ui.Signal[string]  // how that check or the install went
+	denied     *ui.Signal[bool]    // Windows refused to replace CoView's files: the installer may still manage
 }
+
+// releasesURL has the installers, for when CoView cannot replace its own files.
+const releasesURL = "https://github.com/MartinXProMax/Coview/releases/latest"
 
 func (u *coviewUI) initUpdates() {
 	u.update = ui.NewSignal[*mygo.Update](nil)
-	u.updateOn, u.installing, u.checking = ui.NewSignal(false), ui.NewSignal(false), ui.NewSignal(false)
+	u.updateOn, u.installing, u.checking, u.denied = ui.NewSignal(false), ui.NewSignal(false), ui.NewSignal(false), ui.NewSignal(false)
 	u.progress, u.updateMsg = ui.NewSignal(-1.0), ui.NewSignal("")
 	if !mygo.Updater.Enabled() {
 		return // a plain go build, as in development and tests
@@ -94,14 +100,28 @@ func (u *coviewUI) installUpdate() {
 		})
 		u.c.Post(func() {
 			if err != nil {
-				u.installing.Set(false)
-				u.updateMsg.Set("更新失败，CoView 还是原来的版本：" + err.Error())
-				u.updateOn.Set(true)
+				u.installFailed(err)
 				return
 			}
 			mygo.App.Relaunch(os.Args[1:]...) // keeps --data
 		})
 	}()
+}
+
+// installFailed says why an update did not install; the updater put the old files back.
+func (u *coviewUI) installFailed(err error) {
+	u.installing.Set(false)
+	u.denied.Set(errors.Is(err, fs.ErrPermission))
+	msg := "更新失败，CoView 还是原来的版本：" + err.Error()
+	if u.denied.Peek() {
+		// The updater renames the files aside, which needs more than the installer's overwriting: a folder
+		// whose rights stop at writing, or an antivirus that guards .exe files, refuses it.
+		exe, _ := os.Executable()
+		msg = "更新失败，CoView 还是原来的版本。Windows 不让 CoView 替换 " + filepath.Dir(exe) +
+			" 里的文件，可能是这个文件夹的权限不够，或者杀毒软件拦住了。可以下载新版安装包，装在原来的位置上。"
+	}
+	u.updateMsg.Set(msg)
+	u.updateOn.Set(true)
 }
 
 func appVersion() string { return firstNonEmpty(mygo.App.Version(), "开发版") }
@@ -155,6 +175,9 @@ func (u *coviewUI) updateDialog() {
 		})
 		ui.Row().Style(s.Gap(8), s.Justify(s.End), s.Margin(6, 0, 0, 0)).Children(func() {
 			button("以后再说", nil, btn).Hidden(u.installing).OnClick(func() { u.updateOn.Set(false) })
+			ui.Show(func() bool { return u.denied.Get() && !u.installing.Get() }, func() {
+				button("下载安装包", nil, btn).OnClick(func() { go mygo.Shell.OpenExternal(releasesURL) })
+			})
 			button(func() string {
 				if u.v.Get().InRoom {
 					return "离开房间并更新"
