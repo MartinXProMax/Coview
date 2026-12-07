@@ -32,3 +32,19 @@ cd coview; go build -ldflags=-H=windowsgui -o CoView.exe .; cd ..
 - 绿色版（文件夹和 zip）：`scripts\windows\package.ps1`，输出在 `dist\`。
 - 安装包：`scripts\windows\build-installer.ps1`，输出 `dist\installer\windows-amd64\coview-setup-<版本>-amd64.exe`。
 - 一台电脑上开两个实例测试：`CoView.exe --data %APPDATA%\CoView-B`，或者用 `scripts\windows\test-two-instances.ps1`。
+
+## 发布新版本（自动更新）
+
+装好的 CoView 每天检查一次 [GitHub Releases](https://github.com/MartinXProMax/Coview/releases) 里最新的版本，有新版本就在顶栏提示，点一下离开房间、下载、重启。更新包用 `.update-keys\mygo-update.key` 签名，CoView 只认这把钥匙签过的更新。这个文件夹不进 git，请另外备份（比如密码管理器）：丢了它，已经装好的 CoView 就再也收不到更新。
+
+1. 把 `coview\mygo.json` 的 `version` 改成新版本号，在 `CHANGELOG.md` 加上同名的 `## x.y.z` 一节，写给用户看的更新说明。
+2. 运行 `scripts\windows\build-installer.ps1`。`dist\installer\windows-amd64\` 里会多出 `coview-x.y.z-windows-amd64.tar.gz`、可能有的 `*.delta`（从旧版本的增量包）和 `update-windows-amd64.json`。
+3. 在 GitHub 上建 `vx.y.z` 的 Release，先传安装包、`.tar.gz` 和 `.delta`，最后传 `update-windows-amd64.json`，然后发布（不要勾预发布）。用 gh 的话（第一次发布没有 `.delta`，把 `*.delta` 去掉）：
+
+```bash
+cd dist/installer/windows-amd64
+gh release create vx.y.z --repo MartinXProMax/Coview --title vx.y.z --notes-file <更新说明> coview-setup-x.y.z-amd64.exe coview-x.y.z-windows-amd64.tar.gz *.delta
+gh release upload vx.y.z --repo MartinXProMax/Coview update-windows-amd64.json
+```
+
+只有用安装包装的 CoView 会自动更新；绿色版和 `go build` 出来的不会。

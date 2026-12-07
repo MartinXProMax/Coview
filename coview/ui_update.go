@@ -1,0 +1,196 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+	"time"
+
+	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
+)
+
+// CoView updates itself with MyGo's updater: signed releases, as mygo.json's updates says. Our own
+// dialog rather than MyGo's update window, as installing replaces host\ and viewer\, which Windows
+// refuses while Sunshine or Moonlight runs from them: the dialog leaves the room first.
+type updateUI struct {
+	update     *ui.Signal[*mygo.Update] // a newer version, nil for none
+	updateOn   *ui.Signal[bool]         // the update dialog is open
+	installing *ui.Signal[bool]
+	progress   *ui.Signal[float64] // of the download, 0-1; negative before it starts
+	checking   *ui.Signal[bool]    // a check the user asked for
+	updateMsg  *ui.Signal[string]  // how that check or the install went
+}
+
+func (u *coviewUI) initUpdates() {
+	u.update = ui.NewSignal[*mygo.Update](nil)
+	u.updateOn, u.installing, u.checking = ui.NewSignal(false), ui.NewSignal(false), ui.NewSignal(false)
+	u.progress, u.updateMsg = ui.NewSignal(-1.0), ui.NewSignal("")
+	if !mygo.Updater.Enabled() {
+		return // a plain go build, as in development and tests
+	}
+	stop := make(chan struct{})
+	ui.OnCleanup(func() { close(stop) })
+	go func() {
+		wait := 10 * time.Second // not while the window is still opening
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(wait):
+			}
+			u.checkUpdate(false)
+			wait = 24 * time.Hour
+		}
+	}()
+}
+
+// checkUpdate looks for a newer version; asked says the user clicked 检查更新, who then hears the outcome.
+// Main thread when asked.
+func (u *coviewUI) checkUpdate(asked bool) {
+	if asked {
+		u.checking.Set(true)
+		u.updateMsg.Set("")
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		up, err := mygo.Updater.Check(ctx)
+		u.c.Post(func() {
+			u.checking.Set(false)
+			switch {
+			case up != nil:
+				u.update.Set(up)
+				u.updateMsg.Set("")
+				u.updateOn.Set(asked)
+			case !asked:
+			case errors.Is(err, mygo.ErrUpdatesDisabled):
+				u.updateMsg.Set("这份 CoView 不能自己更新：只有用安装包装的才能。")
+			case err != nil:
+				u.updateMsg.Set("检查失败：" + err.Error())
+			default:
+				u.updateMsg.Set("已经是最新版本")
+			}
+		})
+	}()
+}
+
+func (u *coviewUI) installUpdate() {
+	up := u.update.Peek()
+	if up == nil || u.installing.Peek() {
+		return
+	}
+	u.installing.Set(true)
+	u.progress.Set(-1)
+	u.updateMsg.Set("")
+	go func() {
+		u.ctrl.LeaveRoom() // stops Sunshine and Moonlight, and waits for them to exit
+		err := up.Install(context.Background(), func(done, total int64) {
+			if total > 0 {
+				u.c.Post(func() { u.progress.Set(float64(done) / float64(total)) })
+			}
+		})
+		u.c.Post(func() {
+			if err != nil {
+				u.installing.Set(false)
+				u.updateMsg.Set("更新失败，CoView 还是原来的版本：" + err.Error())
+				u.updateOn.Set(true)
+				return
+			}
+			mygo.App.Relaunch(os.Args[1:]...) // keeps --data
+		})
+	}()
+}
+
+func appVersion() string { return firstNonEmpty(mygo.App.Version(), "开发版") }
+
+// updatePill is the header's 有新版本, once a check found one.
+func (u *coviewUI) updatePill(small func() bool) {
+	ui.Show(func() bool { return u.update.Get() != nil }, func() {
+		label := func() string {
+			if u.installing.Get() {
+				return "正在更新"
+			}
+			return "有新版本"
+		}
+		ui.ButtonBase().Label(label).Style(btnGhost, s.Height(32), s.Padding(0, 10), s.When(small, s.Width(32), s.Padding(0)),
+			s.Background(cAccentTint), s.TextColor(cAccent), s.Hover(s.Background(cAccentTint2), s.TextColor(cAccent))).
+			OnClick(func() { u.updateOn.Set(true) }).Children(func() {
+			icon(icDownload, 16)
+			ui.Text(label).Hidden(small)
+		})
+	})
+}
+
+func (u *coviewUI) updateDialog() {
+	ui.Dialog(u.updateOn, func(panel ui.Element) {
+		up := u.update.Peek()
+		if up == nil {
+			return
+		}
+		panel.Label("更新 CoView").Style(s.Width(func() s.Length { return s.Px(min(460, u.c.Size().Get().Width-48)) }), s.Gap(10), s.Padding(20), s.Radius(16), s.Background(cSurface))
+		ui.Text("CoView "+up.Version+" 可以更新了").Style(s.FontSize(17), s.FontWeight(s.Semibold))
+		ui.Text("你现在用的是 " + appVersion() + "。更新后会自动重新打开。").Style(muted)
+		if up.Notes != "" {
+			ui.ScrollView().Style(s.MaxHeight(240), s.Padding(12, 14), s.Radius(10), s.Background(cSurface2), s.FontSize(13)).Children(func() {
+				markdown.View(up.Notes, nil)
+			})
+		}
+		ui.Show(func() bool { return u.v.Get().InRoom && !u.installing.Get() }, func() {
+			ui.Text("更新前会先离开房间，正在进行的共享和观看会停止。").Style(s.FontSize(13), s.TextColor(cWarnText))
+		})
+		ui.Show(u.installing, func() {
+			ui.ProgressBar(u.progress.Get).Label("下载更新").Style(s.Height(6), s.Radius(3), s.Margin(4, 0, 0, 0))
+			ui.Text(func() string {
+				if p := u.progress.Get(); p >= 0 {
+					return "正在下载… " + itoa(int(p*100)) + "%"
+				}
+				return "正在停止共享和观看…"
+			}).Style(hint)
+		})
+		ui.Show(func() bool { return u.updateMsg.Get() != "" }, func() {
+			ui.Text(u.updateMsg.Get).Style(s.FontSize(13), s.TextColor(cDanger))
+		})
+		ui.Row().Style(s.Gap(8), s.Justify(s.End), s.Margin(6, 0, 0, 0)).Children(func() {
+			button("以后再说", nil, btn).Hidden(u.installing).OnClick(func() { u.updateOn.Set(false) })
+			button(func() string {
+				if u.v.Get().InRoom {
+					return "离开房间并更新"
+				}
+				return "更新并重启"
+			}, nil, btnPrimary).Disabled(u.installing).OnClick(u.installUpdate)
+		})
+	})
+}
+
+// aboutRows are 设置's 关于: the version, and checking for a newer one.
+func (u *coviewUI) aboutRows() {
+	groupTitle("关于", false)
+	ui.Row().Style(s.Justify(s.SpaceBetween), s.Gap(12), s.Padding(9, 0), s.BorderWidth(0, 0, 1, 0), s.BorderColor(cLine)).Children(func() {
+		ui.Column().Style(s.MinWidth(0), s.Shrink(1)).Children(func() {
+			ui.Text("CoView " + appVersion())
+			ui.Text(func() string {
+				switch {
+				case u.checking.Get():
+					return "正在检查…"
+				case u.update.Get() != nil:
+					return "有新版本 " + u.update.Get().Version
+				case !mygo.Updater.Enabled():
+					return "这份 CoView 不能自己更新：只有用安装包装的才能。"
+				}
+				return firstNonEmpty(u.updateMsg.Get(), "每天自动检查一次更新")
+			}).Style(hint)
+		})
+		ui.Show(u.checking, func() { ui.Spinner().Style(s.Width(16), s.Height(16)) }, func() {
+			button("检查更新", nil, btn, s.Height(32), s.FontSize(13)).OnClick(func() {
+				if u.update.Peek() != nil {
+					u.updateOn.Set(true)
+					return
+				}
+				u.checkUpdate(true)
+			})
+		})
+	})
+}

@@ -47,6 +47,7 @@ type coviewUI struct {
 	lastStage  [4]float32
 
 	settingsUI
+	updateUI
 }
 
 func (u *coviewUI) view() {
@@ -67,6 +68,7 @@ func (u *coviewUI) view() {
 	u.beforeMute = 100
 	u.ph = ui.NewMemo(func() phase { return phaseOf(u.v.Get()) })
 	u.initSettings(p)
+	u.initUpdates()
 
 	u.poll()
 	u.scan()
@@ -82,6 +84,7 @@ func (u *coviewUI) view() {
 	u.toast()
 	u.pickerDialog()
 	u.kickDialog()
+	u.updateDialog()
 	u.shortcuts()
 	u.watchStage()
 }
@@ -202,6 +205,7 @@ func (u *coviewUI) header() {
 				ui.Text(label).Hidden(small)
 			})
 		}
+		u.updatePill(small)
 		headerButton(func() string { return "设置" }, icSliders, func() { u.settings.Update(func(b bool) bool { return !b }) }, u.settings.Get)
 		ui.Show(inRoom, func() {
 			headerButton(func() string {
@@ -319,13 +323,14 @@ func (u *coviewUI) watchStage() {
 		u.settings.Get()
 		u.picker.Get()
 		u.kick.Get()
+		u.updateOn.Get()
 		u.reportStage()
 	})
 }
 
 func (u *coviewUI) reportStage() {
 	var r [4]float32
-	covered := u.picker.Peek() || u.kick.Peek() != (Member{}) ||
+	covered := u.picker.Peek() || u.kick.Peek() != (Member{}) || u.updateOn.Peek() ||
 		u.settings.Peek() && (u.focus.Peek() || u.c.Size().Peek().Width < 900)
 	if u.v.Peek().InRoom && u.ph.Peek().Embedded && !covered {
 		b := u.stage.LayoutBounds()

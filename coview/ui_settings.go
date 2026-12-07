@@ -216,6 +216,7 @@ func (u *coviewUI) settingsBody() {
 	groupTitle("独立窗口时", false)
 	setRow("显示方式", "", pick(u.display, optDisplay, "显示方式"))
 	setRow("不在最前面时静音", "", toggle(u.muteBlur, "不在最前面时静音"))
+	u.aboutRows()
 }
 
 // openPicker lists the windows to share; picking one starts a share, or switches the running one to it.

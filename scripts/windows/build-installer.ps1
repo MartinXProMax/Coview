@@ -29,6 +29,14 @@ Copy-Item "$Root\moonlight-qt\LICENSE" "$Licenses\Moonlight-LICENSE.txt"
 Copy-Item "$MyGoDir\LICENSE" "$Licenses\MyGo-LICENSE.txt"
 
 Write-Host "[3/3] mygo build ${MyGoVersion}: compile CoView.exe and make the installer"
+# The key that signs updates (mygo keygen), in .update-keys, which git ignores. Without it the installer is
+# still made, but no update files: installed copies could not update to this version.
+$Key = Join-Path $Root '.update-keys\mygo-update.key'
+if (Test-Path $Key) {
+    $env:MYGO_UPDATER_PRIVATE_KEY = (Get-Content -Raw $Key).Trim()
+} else {
+    Write-Warning "No $Key, so no update files: installed copies cannot update to this build"
+}
 # The app's own .syso (the icon for plain go builds) would replace all of MyGo's resources, the version
 # information included, which the installed app reads its name, version and identifier from. MyGo draws
 # the icon from dist\icon.png instead.
@@ -44,3 +52,6 @@ try {
 }
 $Setup = Get-ChildItem (Join-Path $Root 'dist\installer\windows-amd64\coview-setup-*.exe') | Sort-Object LastWriteTime | Select-Object -Last 1
 Write-Host "Done: $($Setup.FullName) ($('{0:N0} MB' -f ($Setup.Length / 1MB)))" -ForegroundColor Green
+# What a release uploads to GitHub (see the README): the installer, the signed update and its manifest
+Get-ChildItem (Join-Path (Split-Path $Setup.FullName) '*') -File -Include *.tar.gz, *.delta, update-*.json |
+    ForEach-Object { Write-Host "  update file: $($_.Name)" }

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -66,7 +67,7 @@ func TestScenes(t *testing.T) {
 
 	expect("lobby", "和朋友一起看", "创建房间", "加入房间", "房间口令")
 	tt.Click("设置")
-	expect("settings", "外观", "跟随系统", "均衡", "垂直同步")
+	expect("settings", "外观", "跟随系统", "均衡", "垂直同步", "检查更新")
 	tt.Click("关闭设置")
 
 	// the owner, with friends in the room and nobody sharing yet
@@ -84,6 +85,10 @@ func TestScenes(t *testing.T) {
 	u.kick.Set(Member{ID: "b", Name: "小明"})
 	expect("kick", "把 小明 移出房间？")
 	tt.Click("取消")
+	u.update.Set(&mygo.Update{Version: "0.2.1", Notes: "- 直播红点会闪了\n- 修好了窄窗口下的设置"})
+	u.updateOn.Set(true)
+	expect("update", "有新版本", "CoView 0.2.1 可以更新了", "直播红点会闪了", "离开房间并更新")
+	tt.Click("以后再说")
 
 	// a member, while the owner shares
 	ctrl.mu.Lock()
