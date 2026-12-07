@@ -28,6 +28,7 @@ type phase struct {
 	SharingNow bool   // this member's share is up
 	LivePill   string // the header's "X 正在共享"
 	Who, Share string // the sharer's name and the window's title
+	WhoPic     string // the sharer's avatar
 	Icon       *ui.SVG
 	Busy, Live bool
 	Title      string
@@ -62,7 +63,7 @@ func phaseOf(v View) phase {
 	}
 	p.Who, p.Share = "?", share.Title
 	if i := slices.IndexFunc(room.Members, func(m Member) bool { return m.ID == share.MemberID }); i >= 0 {
-		p.Who = room.Members[i].Name
+		p.Who, p.WhoPic = room.Members[i].Name, room.Members[i].Avatar
 	}
 	mine := share.MemberID == room.You
 	p.SharingNow = mine && share.Ready
@@ -194,7 +195,7 @@ func (u *coviewUI) placeholder() {
 					vs := viewers.Get()
 					return vs[:min(5, len(vs))]
 				}, func(m Member) string { return m.ID }, func(m Member) {
-					avatar(func() string { return m.Name }, 26).Style(s.Margin(0, -6, 0, 0), s.BorderWidth(2), s.BorderColor(cBg1))
+					avatar(func() string { return m.Name }, 26, u.pic(func() string { return m.Avatar })).Style(s.Margin(0, -6, 0, 0), s.BorderWidth(2), s.BorderColor(cBg1))
 				})
 				ui.Text(func() string { return itoa(len(viewers.Get())) + " 人正在观看" }).Style(s.Margin(0, 0, 0, 16), muted)
 			})
@@ -240,7 +241,7 @@ func (u *coviewUI) controls() {
 		s.Background(cSurface), s.BorderWidth(1), s.BorderColor(cLine), s.Radius(12),
 		s.When(bare, s.Radius(0), s.BorderWidth(1, 0, 0, 0))).Children(func() {
 		ui.Row().Style(s.Gap(10), s.Grow(1), s.MinWidth(0)).Children(func() {
-			avatar(func() string { return ph().Who }, 30)
+			avatar(func() string { return ph().Who }, 30, u.pic(func() string { return ph().WhoPic }))
 			ui.Column().Style(s.MinWidth(0), s.Grow(1)).Children(func() {
 				ui.Text(func() string { return ph().Who + " 的共享" }).Style(ellips, s.FontSize(13), s.FontWeight(s.Medium))
 				ui.Text(func() string { return ph().Share }).Style(ellips, s.FontSize(12), s.TextColor(cText2))
@@ -402,7 +403,7 @@ func (u *coviewUI) members() {
 			owner := func() bool { return u.v.Get().IsOwner }
 			revealed := s.Of(s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)), ui.Animate(quick))
 			ui.Row().Group().Style(s.Gap(10), s.Padding(7, 8), s.Radius(10), s.Hover(s.Background(cSurface)), ui.Animate(quick)).Children(func() {
-				avatar(func() string { return m.Name }, 30)
+				avatar(func() string { return m.Name }, 30, u.pic(func() string { return m.Avatar }))
 				ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 					ui.Row().Style(s.Gap(6)).Children(func() {
 						ui.Text(m.Name).Style(ellips, s.FontWeight(s.Medium))
@@ -414,9 +415,12 @@ func (u *coviewUI) members() {
 							ui.Text("旧版本").Style(tag, s.Background(cWarnTint), s.TextColor(cWarnText)).Tooltip("CoView " + firstNonEmpty(m.Version, "0.2.2 或更早") + "，请提醒 TA 更新")
 						})
 					})
-					if m.Stats != "" { // frame rate and latency fit the row; the rest of the stats are in the tooltip
+					switch {
+					case m.Stats != "": // frame rate and latency fit the row; the rest of the stats are in the tooltip
 						parts := strings.Split(m.Stats, " · ")
 						ui.Text(strings.Join(parts[:min(2, len(parts))], " · ")).Style(ellips, s.FontSize(12), s.TextColor(cText3)).Tooltip(m.Stats)
+					case m.Bio != "": // while not watching: the bio, whole in the tooltip
+						ui.Text(m.Bio).Style(ellips, s.FontSize(12), s.TextColor(cText3)).Tooltip(m.Bio)
 					}
 				})
 				ui.Show(sharing, func() {

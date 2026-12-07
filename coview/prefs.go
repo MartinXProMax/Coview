@@ -9,6 +9,8 @@ import (
 // Prefs are the small things CoView remembers between runs, so they need no retyping.
 type Prefs struct {
 	Nick       string `json:"nick"`
+	Bio        string `json:"bio"`        // the one line under the name, "" for none
+	Avatar     string `json:"avatar"`     // hash of avatar.jpg in the data folder, "" for the name's initial
 	JoinAddr   string `json:"joinAddr"`   // the room address that last worked
 	ShareApp   string `json:"shareApp"`   // program of the window last shared, such as vlc.exe
 	ShareTitle string `json:"shareTitle"` // and its title, to pick the same one of its windows

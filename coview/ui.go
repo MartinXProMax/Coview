@@ -48,6 +48,7 @@ type coviewUI struct {
 
 	settingsUI
 	updateUI
+	profileUI
 }
 
 func (u *coviewUI) view() {
@@ -69,6 +70,7 @@ func (u *coviewUI) view() {
 	u.ph = ui.NewMemo(func() phase { return phaseOf(u.v.Get()) })
 	u.initSettings(p)
 	u.initUpdates()
+	u.initProfile(p)
 
 	u.poll()
 	u.scan()
@@ -85,8 +87,10 @@ func (u *coviewUI) view() {
 	u.pickerDialog()
 	u.kickDialog()
 	u.updateDialog()
+	u.cropDialog()
 	u.shortcuts()
 	u.watchStage()
+	u.watchAvatars()
 }
 
 // poll reads the state twice a second, and at once after each action.
@@ -117,6 +121,7 @@ func (u *coviewUI) show(v View) {
 	prev := u.v.Peek()
 	if prev.InRoom && !v.InRoom {
 		u.scan() // back in the lobby: the rooms around may have changed
+		u.forgetAvatars()
 	}
 	if u.nick.Peek() == "" && prev.Hostname == "" {
 		u.nick.Set(firstNonEmpty(v.Nick, v.Hostname))

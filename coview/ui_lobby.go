@@ -7,27 +7,31 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// lobby: who you are (the profile card) and the two ways into a room. In a wide window the
+// profile card stands beside the cards, otherwise above them.
 func (u *coviewUI) lobby() {
-	nick := func() string { return firstNonEmpty(u.nick.Get(), "无名氏") }
+	wide := func() bool { return u.c.Size().Get().Width >= railMin }
 	ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.MaxWidth(920), s.Margin(0, s.AutoMargin), s.Padding(48, 24, 64, 24)).Children(func() {
-			ui.Text("和朋友一起看").Style(s.FontSize(30), s.LineHeight(1.25), s.FontWeight(650))
-			ui.Text("把游戏或播放器窗口共享给房间里的人，只共享你选的那个窗口，画面在你们的电脑之间直传。").Style(s.Margin(8, 0, 0, 0), s.TextColor(cText2), s.FontSize(15), s.MaxWidth(640))
-			ui.Row().Style(s.Margin(22, 0, 0, 0), s.Gap(10), s.Padding(5, 6, 5, 5), s.Width(320), s.MaxWidth(s.Fill), s.AlignSelf(s.Start), s.Radius(999),
-				s.Background(cSurface), s.BorderWidth(1), s.BorderColor(cLine2), ui.Animate(quick),
-				s.FocusWithin(s.BorderColor(cAccent), s.Shadow(s.BoxShadow{Spread: 3, Color: cAccentTint}))).Children(func() {
-				avatar(nick, 30)
-				ui.Text("你的昵称").Style(s.FontSize(13), s.TextColor(cText3), s.NoWrap(true))
-				ui.TextInput(u.nick).MaxLength(24).Label("你的昵称").Style(s.Grow(1), s.MinWidth(0), s.Height(30), s.Padding(0, 6), s.BorderWidth(0), s.Background(s.Transparent), s.Shadow(s.BoxShadow{}))
-			})
-			ui.Box().Style(s.Margin(32, 0, 0, 0), s.Gap(16), s.Align(s.Start), s.Dynamic(func() s.Attr {
-				if u.c.Size().Get().Width < 720 {
-					return s.Columns(s.Tracks(s.Fr(1)))
-				}
-				return s.Columns(s.Repeat(2, s.Fr(1)))
-			})).Children(func() {
-				u.createCard(nick)
-				u.joinCard(nick)
+		ui.Row().Style(s.Width(s.Fill), s.Margin(0, s.AutoMargin), s.Padding(48, 24, 64, 24), s.Gap(32), s.Align(s.Start), s.Dynamic(func() s.Attr {
+			if wide() {
+				return s.MaxWidth(288 + 32 + 920 + 48)
+			}
+			return s.MaxWidth(920 + 48)
+		})).Children(func() {
+			ui.Show(wide, u.profileRail)
+			ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+				ui.Text("和朋友一起看").Style(s.FontSize(30), s.LineHeight(1.25), s.FontWeight(650))
+				ui.Text("把游戏或播放器窗口共享给房间里的人，只共享你选的那个窗口，画面在你们的电脑之间直传。").Style(s.Margin(8, 0, 0, 0), s.TextColor(cText2), s.FontSize(15), s.MaxWidth(640))
+				ui.Show(func() bool { return !wide() }, u.profileBar)
+				ui.Box().Style(s.Margin(28, 0, 0, 0), s.Gap(16), s.Align(s.Start), s.Dynamic(func() s.Attr {
+					if u.c.Size().Get().Width < 720 {
+						return s.Columns(s.Tracks(s.Fr(1)))
+					}
+					return s.Columns(s.Repeat(2, s.Fr(1)))
+				})).Children(func() {
+					u.createCard()
+					u.joinCard()
+				})
 			})
 		})
 	})
@@ -47,7 +51,7 @@ func labeled(label string, fn func()) {
 	})
 }
 
-func (u *coviewUI) createCard(nick func() string) {
+func (u *coviewUI) createCard() {
 	ui.Column().Style(card).Children(func() {
 		cardHead("创建房间", "你来当房主，把地址和口令发给朋友。")
 		labeled("房间名", func() {
@@ -57,14 +61,15 @@ func (u *coviewUI) createCard(nick func() string) {
 			ui.Segmented(u.ownerOnly, "所有成员", "仅房主").Label("谁可以共享").Style(s.Width(s.Fill))
 		})
 		button("创建房间", nil, btnPrimary, btnLg, s.Width(s.Fill)).OnClick(func() {
-			n := ui.Untrack(nick)
-			name, all := firstNonEmpty(u.roomName.Peek(), n+" 的房间"), u.ownerOnly.Peek() == 0
-			u.act(func() error { return u.ctrl.CreateRoom(n, name, all) })
+			name, all := firstNonEmpty(u.roomName.Peek(), ui.Untrack(u.shownName)+" 的房间"), u.ownerOnly.Peek() == 0
+			nick, bio := u.nick.Peek(), u.bio.Peek()
+			u.saveProfileNow()
+			u.act(func() error { return u.ctrl.CreateRoom(name, all, nick, bio) })
 		})
 	})
 }
 
-func (u *coviewUI) joinCard(nick func() string) {
+func (u *coviewUI) joinCard() {
 	// The owner's invite is one text with every address and the passcode; pasting it into either field fills both
 	pasteInvite := func(text string) bool {
 		addr, code, ok := parseInvite(text)
@@ -102,8 +107,9 @@ func (u *coviewUI) joinCard(nick func() string) {
 				})
 		})
 		button("加入", nil, btnPrimary, btnLg, s.Width(s.Fill)).OnClick(func() {
-			addr, code, n := u.joinAddr.Peek(), u.joinCode.Peek(), ui.Untrack(nick)
-			u.act(func() error { return u.ctrl.JoinRoom(addr, code, n) })
+			addr, code, nick, bio := u.joinAddr.Peek(), u.joinCode.Peek(), u.nick.Peek(), u.bio.Peek()
+			u.saveProfileNow()
+			u.act(func() error { return u.ctrl.JoinRoom(addr, code, nick, bio) })
 		})
 	})
 }

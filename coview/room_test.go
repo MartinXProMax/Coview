@@ -1,8 +1,14 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
+	"image"
+	"image/jpeg"
 	"net"
+	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -16,7 +22,7 @@ func TestRoomShareLockAndHeartbeat(t *testing.T) {
 	c := &Controller{}
 	call := func(path string, in roomRequest, out any) error { return c.post(srv.URL, path, in, out) }
 
-	owner := room.AddOwner("A", "cert-a")
+	owner := room.AddOwner(Profile{Name: "A"}, "cert-a")
 	if err := call("/join", roomRequest{Passcode: "wrong", Name: "B", Cert: "cert-b"}, nil); err == nil {
 		t.Fatal("joined with a wrong passcode")
 	}
@@ -79,7 +85,7 @@ func TestRoomKick(t *testing.T) {
 	c := &Controller{}
 	call := func(path string, in roomRequest, out any) error { return c.post(srv.URL, path, in, out) }
 
-	owner := room.AddOwner("A", "cert-a")
+	owner := room.AddOwner(Profile{Name: "A"}, "cert-a")
 	var b struct{ Token, ID string }
 	if err := call("/join", roomRequest{Passcode: room.Passcode(), Name: "B", Cert: "cert-b"}, &b); err != nil {
 		t.Fatal(err)
@@ -117,5 +123,90 @@ func TestDiscovery(t *testing.T) {
 	rooms := discoverRooms(300 * time.Millisecond)
 	if len(rooms) != 1 || rooms[0].Name != "电影夜" || rooms[0].Addr != "127.0.0.1" || rooms[0].Via != "本机" {
 		t.Fatalf("found %+v", rooms)
+	}
+}
+
+// TestRoomProfiles: profiles ride on joining, cleaned by the owner; the list carries each avatar's
+// hash, and members fetch the picture once.
+func TestRoomProfiles(t *testing.T) {
+	room := NewRoom("test", true)
+	srv := httptest.NewServer(room.Handler())
+	defer srv.Close()
+	c := &Controller{}
+	call := func(path string, in roomRequest, out any) error { return c.post(srv.URL, path, in, out) }
+	avatarOf := func(gray uint8) []byte {
+		var b bytes.Buffer
+		img := image.NewGray(image.Rect(0, 0, avatarSide, avatarSide))
+		for i := range img.Pix {
+			img.Pix[i] = gray
+		}
+		jpeg.Encode(&b, img, nil)
+		return b.Bytes()
+	}
+	a, b := avatarOf(40), avatarOf(200)
+
+	owner := room.AddOwner(Profile{Name: "A", Bio: "房主", Avatar: a}, "cert-a")
+	var bm struct{ Token, ID string }
+	long := strings.Repeat("长", 60)
+	if err := call("/join", roomRequest{Passcode: room.Passcode(), Name: " 小\n明 ", Bio: long, Avatar: b, Cert: "cert-b"}, &bm); err != nil {
+		t.Fatal(err)
+	}
+	// a member whose avatar is no JPEG still joins, showing its initial
+	if err := call("/join", roomRequest{Passcode: room.Passcode(), Name: "C", Avatar: []byte("GIF89a"), Cert: "cert-c"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// as CoView 0.2.3 joins: no profile
+	resp, err := http.Post(srv.URL+"/join", "application/json", strings.NewReader(`{"passcode":"`+room.Passcode()+`","name":"D","cert":"cert-d"}`))
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("old join: %v %v", err, resp.Status)
+	}
+	if err := call("/join", roomRequest{Passcode: room.Passcode(), Name: " \n", Cert: "cert-e"}, nil); err == nil {
+		t.Fatal("joined with no name")
+	}
+
+	var st RoomState
+	if err := call("/state", roomRequest{Token: owner}, &st); err != nil || len(st.Members) != 4 {
+		t.Fatalf("state: %v %+v", err, st)
+	}
+	want := []Member{{Name: "A", Bio: "房主", Avatar: avatarHash(a)}, {Name: "小 明", Bio: strings.Repeat("长", maxBioLen), Avatar: avatarHash(b)}, {Name: "C"}, {Name: "D"}}
+	for i, m := range st.Members {
+		if m.Name != want[i].Name || m.Bio != want[i].Bio || m.Avatar != want[i].Avatar {
+			t.Errorf("member %d: %q %q %q, want %+v", i, m.Name, m.Bio, m.Avatar, want[i])
+		}
+	}
+
+	var got []byte
+	if err := call("/avatar", roomRequest{Token: bm.Token, Hash: avatarHash(a)}, &got); err != nil || !bytes.Equal(got, a) {
+		t.Fatalf("avatar: %v, %d bytes", err, len(got))
+	}
+	if err := call("/avatar", roomRequest{Token: bm.Token, Hash: "0123456789abcdef"}, &got); err == nil {
+		t.Fatal("served an avatar nobody has")
+	}
+	if err := call("/avatar", roomRequest{Token: "stranger", Hash: avatarHash(a)}, &got); err == nil {
+		t.Fatal("served an avatar outside the room")
+	}
+	// the member fetching through its controller, as the window does
+	m := &Controller{roomURL: srv.URL, token: bm.Token, avatar: b}
+	if got, err := m.Avatar(avatarHash(a)); err != nil || !bytes.Equal(got, a) {
+		t.Fatalf("Controller.Avatar: %v", err)
+	}
+	// B leaves: nobody shows its avatar any more, so the owner drops it
+	call("/leave", roomRequest{Token: bm.Token}, nil)
+	if _, ok := room.avatars[avatarHash(b)]; ok || len(room.avatars) != 1 {
+		t.Fatalf("avatars after B left: %d", len(room.avatars))
+	}
+}
+
+// TestJoinFits: the largest avatar, with a real cert, fits a /join request, whose limit owners on
+// older versions share.
+func TestJoinFits(t *testing.T) {
+	id, err := loadIdentity(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(roomRequest{Passcode: "123456", Name: strings.Repeat("长", maxNameLen), Bio: strings.Repeat("长", maxBioLen),
+		Avatar: make([]byte, maxAvatarBytes), Cert: id.CertPEM})
+	if len(body) > 60<<10 {
+		t.Fatalf("join of %d bytes", len(body))
 	}
 }

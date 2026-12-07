@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
 	"io"
 	"net"
 	"net/http"
@@ -93,6 +94,7 @@ type Controller struct {
 	hostname     string
 	httpClient   http.Client
 	prefs        Prefs            // also in prefs.json
+	avatar       []byte           // this CoView's avatar, also in avatar.jpg; nil for none
 	alert        func(msg string) // tells the user of news in the room while CoView is in the background
 }
 
@@ -102,6 +104,7 @@ func NewController(dataDir string, id Identity) *Controller {
 	c.volume = readVolume(dataDir)
 	c.playback = readPlayback(dataDir)
 	c.prefs = readPrefs(dataDir)
+	c.avatar = readAvatar(dataDir, c.prefs.Avatar)
 	c.place = make(chan struct{}, 1)
 	go c.placer()
 	go func() {
@@ -140,7 +143,9 @@ func (c *Controller) State() View {
 	return v
 }
 
-func (c *Controller) CreateRoom(nick, name string, allowAll bool) error {
+// CreateRoom opens a room named name, owned by this CoView as nick, with the bio and avatar
+// from the lobby's profile card.
+func (c *Controller) CreateRoom(name string, allowAll bool, nick, bio string) error {
 	c.openFirewall()
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -154,22 +159,22 @@ func (c *Controller) CreateRoom(nick, name string, allowAll bool) error {
 	room := NewRoom(name, allowAll)
 	c.server = &http.Server{Handler: room.Handler(), ReadHeaderTimeout: 5 * time.Second}
 	go c.server.Serve(ln)
+	me := c.profile(nick, bio)
 	// Discovery is a convenience: if the UDP port is taken, members can still type the address.
 	if c.disco, err = net.ListenPacket("udp4", ":"+strconv.Itoa(RoomPort)); err == nil {
 		go serveDiscovery(c.disco, func() roomBeacon {
 			name, members := room.Size()
-			return roomBeacon{ID: c.id.UUID(), Name: name, Owner: nick, Members: members}
+			return roomBeacon{ID: c.id.UUID(), Name: name, Owner: me.Name, Members: members}
 		})
 	}
-	c.room, c.nick = room, nick
-	c.remember(func(p *Prefs) { p.Nick = nick })
-	c.joined(room.AddOwner(nick, c.id.CertPEM), "127.0.0.1:"+strconv.Itoa(RoomPort))
+	c.room, c.nick = room, me.Name
+	c.joined(room.AddOwner(me, c.id.CertPEM), "127.0.0.1:"+strconv.Itoa(RoomPort))
 	return nil
 }
 
 // JoinRoom joins the room at addr, which may list several addresses of the owner, as an invite
 // does (LAN and Tailscale); the first that answers is used.
-func (c *Controller) JoinRoom(addr, passcode, nick string) error {
+func (c *Controller) JoinRoom(addr, passcode, nick, bio string) error {
 	var addrs []string
 	for _, a := range strings.FieldsFunc(addr, func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune("/,，、", r) }) {
 		if _, _, err := net.SplitHostPort(a); err != nil {
@@ -186,12 +191,14 @@ func (c *Controller) JoinRoom(addr, passcode, nick string) error {
 	if c.token != "" {
 		return errors.New("已经在房间里")
 	}
+	me := c.profile(nick, bio)
 	var out struct{ Token string }
-	if err := c.post("http://"+addr, "/join", roomRequest{Passcode: strings.TrimSpace(passcode), Name: nick, Cert: c.id.CertPEM}, &out); err != nil {
+	join := roomRequest{Passcode: strings.TrimSpace(passcode), Name: me.Name, Bio: me.Bio, Avatar: me.Avatar, Cert: c.id.CertPEM}
+	if err := c.post("http://"+addr, "/join", join, &out); err != nil {
 		return err
 	}
-	c.nick = nick
-	c.remember(func(p *Prefs) { p.Nick, p.JoinAddr = nick, strings.TrimSuffix(addr, ":"+strconv.Itoa(RoomPort)) })
+	c.nick = me.Name
+	c.remember(func(p *Prefs) { p.JoinAddr = strings.TrimSuffix(addr, ":"+strconv.Itoa(RoomPort)) })
 	c.joined(out.Token, addr)
 	return nil
 }
@@ -222,7 +229,89 @@ func firstAnswering(addrs []string) string {
 	return addrs[0]
 }
 
-// remember changes and saves the prefs. Call with c.mu held.
+// profile is who this CoView is in the room it enters: nick and bio as the lobby has them (the
+// last name, or the PC's, for none), and its avatar. Call with c.mu held.
+func (c *Controller) profile(nick, bio string) Profile {
+	c.saveProfileText(nick, bio)
+	return Profile{Name: firstNonEmpty(cleanName(c.prefs.Nick), cleanName(c.hostname), "无名氏"), Bio: c.prefs.Bio, Avatar: c.avatar}
+}
+
+// SetProfileText saves the name and bio typed in the lobby, for the next room. An empty name
+// keeps the last one.
+func (c *Controller) SetProfileText(name, bio string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.saveProfileText(name, bio)
+}
+
+// saveProfileText is SetProfileText with c.mu held.
+func (c *Controller) saveProfileText(name, bio string) {
+	name, bio = cleanName(name), cleanBio(bio)
+	if (name == "" || name == c.prefs.Nick) && bio == c.prefs.Bio {
+		return
+	}
+	c.remember(func(p *Prefs) {
+		if name != "" {
+			p.Nick = name
+		}
+		p.Bio = bio
+	})
+}
+
+// SetAvatar makes the square crop of a picture the user picked (pictureSize's upright pixels)
+// this CoView's avatar, and returns it as rooms get it. On an error the avatar stays as it was.
+func (c *Controller) SetAvatar(picture []byte, crop image.Rectangle) ([]byte, error) {
+	jpg, err := makeAvatar(picture, crop)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := os.WriteFile(avatarFile(c.dataDir), jpg, 0o644); err != nil {
+		return nil, fmt.Errorf("头像没能保存：%w", err)
+	}
+	c.avatar = jpg
+	c.remember(func(p *Prefs) { p.Avatar = avatarHash(jpg) })
+	return jpg, nil
+}
+
+// ClearAvatar goes back to the name's initial.
+func (c *Controller) ClearAvatar() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	os.Remove(avatarFile(c.dataDir))
+	c.avatar = nil
+	c.remember(func(p *Prefs) { p.Avatar = "" })
+}
+
+// OwnAvatar is this CoView's avatar, nil for none.
+func (c *Controller) OwnAvatar() []byte {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.avatar
+}
+
+// Avatar gets a room member's avatar by its hash, from the room's owner (its own without asking).
+func (c *Controller) Avatar(hash string) ([]byte, error) {
+	c.mu.Lock()
+	url, token, own := c.roomURL, c.token, c.avatar
+	c.mu.Unlock()
+	if hash != "" && hash == avatarHash(own) {
+		return own, nil
+	}
+	if token == "" {
+		return nil, errors.New("不在房间里")
+	}
+	var b []byte
+	if err := c.post(url, "/avatar", roomRequest{Token: token, Hash: hash}, &b); err != nil {
+		return nil, err
+	}
+	if avatarHash(b) != hash {
+		return nil, errors.New("头像和它的哈希对不上")
+	}
+	return b, nil
+}
+
 // savedPrefs is what CoView remembers, for the window to start from.
 func (c *Controller) savedPrefs() Prefs {
 	c.mu.Lock()
@@ -237,6 +326,7 @@ func (c *Controller) setPref(change func(*Prefs)) {
 	c.remember(change)
 }
 
+// remember changes and saves the prefs. Call with c.mu held.
 func (c *Controller) remember(change func(*Prefs)) {
 	change(&c.prefs)
 	writePrefs(c.dataDir, c.prefs) // only a convenience: not worth failing over
@@ -729,8 +819,16 @@ func (c *Controller) post(base, path string, in roomRequest, out any) error {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return &roomError{resp.StatusCode, strings.TrimSpace(string(msg))}
 	}
-	if out == nil {
+	switch out := out.(type) {
+	case nil:
 		return nil
+	case *[]byte: // a picture, as /avatar answers
+		b, err := io.ReadAll(io.LimitReader(resp.Body, maxAvatarBytes+1))
+		if err == nil && len(b) > maxAvatarBytes {
+			err = errors.New("头像太大")
+		}
+		*out = b
+		return err
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
 }

@@ -188,7 +188,6 @@ func iconButton(ic *ui.SVG, name string, small bool) ui.Element {
 	return b
 }
 
-// avatar is a member's initial on a steady color made from their name.
 // liveDot is the red "sharing now" dot, with a ring that swells and fades every 2 s (the old
 // page's ping). Under Reduce Motion the ring stays hidden.
 func liveDot(size float32) ui.Element {
@@ -202,7 +201,9 @@ func liveDot(size float32) ui.Element {
 	})
 }
 
-func avatar(name func() string, size float32) ui.Element {
+// avatar is a member's picture (pic, if given and loaded), or else their initial on a steady
+// color made from their name, cropped to a circle size DIPs across.
+func avatar(name func() string, size float32, pic ...func() *ui.Bitmap) ui.Element {
 	hue := func() float32 {
 		h := 17
 		for _, r := range name() {
@@ -210,16 +211,30 @@ func avatar(name func() string, size float32) ui.Element {
 		}
 		return float32(h)
 	}
-	return ui.Box().Style(s.Width(size), s.Height(size), s.NoShrink(true), s.Radius(size/2), s.Align(s.Center), s.Justify(s.Center),
+	initial := func() {
+		ui.Text(func() string {
+			for _, r := range name() {
+				return string(unicode.ToUpper(r))
+			}
+			return "?"
+		})
+	}
+	return ui.Box().Style(s.Width(size), s.Height(size), s.NoShrink(true), s.Radius(size/2), s.Overflow(s.Clip), s.Align(s.Center), s.Justify(s.Center),
 		s.FontSize(size*13/30), s.FontWeight(s.Semibold),
 		s.Background(func() s.Color { h := hue(); return s.LightDark(s.Oklch(.93, .04, h), s.Oklch(.34, .06, h)) }),
 		s.TextColor(func() s.Color { h := hue(); return s.LightDark(s.Oklch(.45, .11, h), s.Oklch(.9, .08, h)) })).
 		Children(func() {
-			ui.Text(func() string {
-				for _, r := range name() {
-					return string(unicode.ToUpper(r))
-				}
-				return "?"
-			})
+			if len(pic) == 0 {
+				initial()
+				return
+			}
+			ui.Show(func() bool { return pic[0]() != nil }, func() {
+				ui.Image(func() ui.ImageSource {
+					if b := pic[0](); b != nil {
+						return b
+					}
+					return nil
+				}).Fit(ui.Cover).Style(s.Width(s.Fill), s.Height(s.Fill))
+			}, initial)
 		})
 }
