@@ -1,7 +1,7 @@
 # Build moonlight-qt (viewer side) on Windows with MSVC + Qt, using the repo's own CI script.
 # Output: moonlight-qt\build\deploy-x64-release\Moonlight.exe
 # Log (readable by Claude): logs\build-moonlight.log
-#   powershell -ExecutionPolicy Bypass -File D:\PersonalD\VibeCoding\Coview\scripts\windows\build-moonlight.ps1
+#   .\build moonlight
 
 $ErrorActionPreference = 'Stop'
 $Root = Resolve-Path (Join-Path $PSScriptRoot '..\..')

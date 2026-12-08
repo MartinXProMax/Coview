@@ -11,11 +11,14 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+
+	"coview/voice"
 )
 
 func TestVersionLess(t *testing.T) {
@@ -162,6 +165,22 @@ func TestScenes(t *testing.T) {
 	}
 	tt.Click("设置")
 	expect("settings", "外观", "跟随系统", "均衡", "垂直同步", "检查更新", "源代码", "以 GPL-3.0 发布")
+	if voice.Available() {
+		expect("settings-voice", "语音", "麦克风", "扬声器", "说话方式", "自动检测", "降噪")
+		if tt.HasText("说话键") {
+			t.Error("settings-voice: a talk key with speech detection")
+		}
+		u.talkMode.Set(1)
+		expect("settings-ptt", "说话键", "鼠标后退键")
+		for i := 0; readPrefs(dir).Voice != (VoicePrefs{PushToTalk: true}); i++ {
+			if i == 100 {
+				t.Errorf("push-to-talk not saved: %+v", readPrefs(dir).Voice)
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		u.talkMode.Set(0)
+	}
 	tt.Click("关闭设置")
 
 	// the owner, with friends in the room and nobody sharing yet
@@ -172,7 +191,7 @@ func TestScenes(t *testing.T) {
 		{ID: "a", Name: "Heaney", Owner: true}, {ID: "b", Name: "小明"}, {ID: "c", Name: "阿花"}}}
 	ctrl.mu.Unlock()
 	u.refresh() // now, not at the next poll: the Tester's clock is not the poller's
-	expect("room-owner", "周五电影夜", "邀请朋友", "开始共享", "小明", "阿花", "关闭房间")
+	expect("room-owner", "周五电影夜", "邀请朋友", "开始共享", "小明", "阿花", "关闭房间", "聊天", "还没有人说话", "房主的 CoView 版本较旧，暂时不能聊天。")
 	u.openPicker(false)
 	expect("picker", "选择要共享的窗口", "刷新列表")
 	tt.Click("取消")
@@ -186,17 +205,97 @@ func TestScenes(t *testing.T) {
 	expect("update-denied", "Windows 不让 CoView 替换", "下载安装包")
 	tt.Click("以后再说")
 
-	// a member, while the owner shares
+	// a member, while the owner shares, with some chat
+	at := time.Date(2026, 12, 5, 21, 3, 0, 0, time.Local).UnixMilli()
+	minute := int64(time.Minute / time.Millisecond)
 	ctrl.mu.Lock()
 	ctrl.room = nil
 	ctrl.state = &RoomState{Name: "周五电影夜", AllowAll: true, You: "b", Share: &Share{Seq: 1, MemberID: "a", Title: "Elden Ring", Ready: true},
-		Members: []Member{{ID: "a", Name: "Heaney", Owner: true, Version: "0.2.3"}, {ID: "b", Name: "小明"}, {ID: "c", Name: "阿花", Bio: "只看不玩的云玩家"}}}
+		Members:  []Member{{ID: "a", Name: "Heaney", Owner: true, Version: "0.2.3"}, {ID: "b", Name: "小明"}, {ID: "c", Name: "阿花", Bio: "只看不玩的云玩家"}},
+		Features: []string{featureChat}}
+	ctrl.chat = []ChatMessage{
+		{Seq: 1, Time: at, Text: "小明 加入了房间"},
+		{Seq: 2, From: "a", Name: "Heaney", Time: at + minute, Text: "今晚打大树守卫，谁来出主意"},
+		{Seq: 3, From: "a", Name: "Heaney", Time: at + minute, Text: "画面卡不卡？"},
+		{Seq: 4, From: "b", Name: "小明", Time: at + 2*minute, Text: "很流畅，60 帧"},
+		{Seq: 5, Time: at + 3*minute, Text: "Heaney 开始共享「Elden Ring」"},
+		{Seq: 6, From: "c", Name: "阿花", Time: at + 4*minute, Text: "左边那条路可以绕过去，先别硬打，等它挥完斧子再上，这一段我看攻略说要卡视角"},
+	}
 	ctrl.mu.Unlock()
 	u.refresh() // now, not at the next poll: the Tester's clock is not the poller's
 	// the owner runs a newer CoView than this test build, which has no version
 	expect("room-member", "Heaney", "离开房间", "房间里有人用的是 CoView 0.2.3，你的是 开发版。大家版本一致时最稳，建议更新。", "更新 CoView", "旧版本",
-		"只看不玩的云玩家")
+		"只看不玩的云玩家", "聊天", "今晚打大树守卫，谁来出主意", "画面卡不卡？", "很流畅，60 帧", "小明 加入了房间 · 21:03", "Heaney 开始共享「Elden Ring」 · 21:06")
+	if n := u.unread(); n != 0 {
+		t.Errorf("room-member: %d unread with the chat in view", n)
+	}
+	tt.Focus("聊天输入框")
+	tt.Type("我也来")
+	expect("chat-typing", "发送")
+	if u.draft.Peek() != "我也来" {
+		t.Errorf("chat-typing: the line holds %q", u.draft.Peek())
+	}
+	// 专注观看 hides the chat: what comes meanwhile counts as unread, until the chat shows again
+	u.focus.Set(true)
+	v := u.v.Peek()
+	v.Chat = append(slices.Clone(v.Chat), ChatMessage{Seq: 7, From: "c", Name: "阿花", Time: at + 5*minute, Text: "冲"},
+		ChatMessage{Seq: 8, From: "b", Name: "小明", Time: at + 5*minute, Text: "好"})
+	u.v.Set(v)
+	settle()
+	if n := u.unread(); n != 1 {
+		t.Errorf("focused: %d unread, want 1 (阿花's; 小明's is your own)", n)
+	}
+	u.focus.Set(false)
+	settle()
+	if n := u.unread(); n != 0 {
+		t.Errorf("back from focus: %d unread", n)
+	}
+
+	// the owner's CoView has voice: 阿花 and Heaney are in it, 阿花 muted
+	if tt.HasText("加入语音") {
+		t.Error("room-member: a join button while the owner has no voice")
+	}
+	ctrl.mu.Lock()
+	st := *ctrl.state
+	st.Features = []string{featureChat, featureVoice}
+	st.Members = slices.Clone(st.Members)
+	st.Members[0].Voice, st.Members[0].Slot = true, 0
+	st.Members[2].Voice, st.Members[2].Slot, st.Members[2].Muted = true, 1, true
+	ctrl.state = &st
+	ctrl.mu.Unlock()
+	u.refresh()
+	if voice.Available() {
+		expect("voice-join", "加入语音")
+	}
+	v = u.v.Peek()
+	v.Voice = VoiceView{Can: true, On: true, Connected: true}
+	u.v.Set(v)
+	u.speaking.Set([]string{"a", "b"})
+	expect("voice-on", "语音已连接", "说话时大家都能听到")
+	v.Voice.Muted = true
+	u.v.Set(v)
+	u.speaking.Set([]string{"a"})
+	expect("voice-muted", "麦克风已关闭")
 
 	tt.Resize(560, 760)
 	expect("room-narrow", "周五电影夜")
+	tt.Resize(1280, 800)
+
+	// a toast in the room sits above the chat's line to write in
+	u.errMsg.Set("语音连不上房主")
+	expect("toast-room", "语音连不上房主")
+	u.errMsg.Set("")
+
+	// kicked while in the voice, with the chat full and a member's volume open: back to the
+	// lobby, which says why
+	u.speaking.Set([]string{"a"})
+	if b, ok := tt.Find("调节 Heaney 的音量"); ok {
+		tt.ClickAt(ui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2})
+	}
+	settle()
+	ctrl.mu.Lock()
+	ctrl.leave("你被房主移出了房间")
+	ctrl.mu.Unlock()
+	u.refresh()
+	expect("kicked", "你被房主移出了房间", "创建房间")
 }

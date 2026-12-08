@@ -20,3 +20,4 @@ func placeViewer(uintptr, uintptr, [4]float32, string, bool) {}
 func closeWindow(uintptr)                                    {}
 func allowThroughFirewall() bool                             { return true }
 func killWithUs(int)                                         {}
+func keyDown(int) bool                                       { return false }

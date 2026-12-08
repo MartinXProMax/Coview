@@ -1,6 +1,6 @@
 # Build Sunshine (host side) on Windows with MSYS2 UCRT64. Output: Sunshine\build\sunshine.exe
 # Log (readable by Claude): logs\build-sunshine.log
-#   powershell -ExecutionPolicy Bypass -File D:\PersonalD\VibeCoding\Coview\scripts\windows\build-sunshine.ps1 [-Proxy http://127.0.0.1:7890]
+#   .\build sunshine [-Proxy http://127.0.0.1:7890]
 # The first configure downloads deps from GitHub (CPM packages, FFmpeg build-deps); pass -Proxy if GitHub is slow.
 
 param([string]$Proxy)

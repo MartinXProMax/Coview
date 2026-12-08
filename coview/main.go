@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -28,6 +29,11 @@ func main() {
 	id, err := loadIdentity(*dataDir)
 	if err != nil {
 		log.Fatal(err)
+	}
+	// A crash ends a windowed program without a word: what it was goes to crash.log in the data folder
+	if f, err := os.OpenFile(filepath.Join(*dataDir, "crash.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
+		debug.SetCrashOutput(f, debug.CrashOptions{})
+		f.Close() // SetCrashOutput keeps its own copy
 	}
 	ctrl := NewController(*dataDir, id)
 	mygo.Theme.SetSource(mygo.ThemeSource(ctrl.savedPrefs().Theme)) // 设置 › 外观, before the window shows

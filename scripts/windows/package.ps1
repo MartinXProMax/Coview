@@ -1,7 +1,7 @@
 # Make the portable CoView folder and a zip to send to a friend. Output: dist\CoView\ and dist\CoView-<time>.zip
-#   powershell -ExecutionPolicy Bypass -File D:\PersonalD\VibeCoding\Coview\scripts\windows\package.ps1
-# Run build-sunshine.ps1 and build-moonlight.ps1 first; CoView.exe comes from coview\CoView.exe.
-# -NoZip only fills dist\CoView, which build-installer.ps1 takes Sunshine and Moonlight from.
+#   .\build zip     (builds CoView.exe, and Sunshine, Moonlight and the voice libraries if missing, first)
+# CoView.exe comes from coview\CoView.exe. -NoZip only stages Sunshine and Moonlight in dist\CoView,
+# which build-installer.ps1 takes them from; it needs no CoView.exe.
 param([switch]$NoZip)
 
 $ErrorActionPreference = 'Stop'
@@ -12,14 +12,16 @@ $Strip = 'C:\msys64\ucrt64\bin\strip.exe'
 $Sunshine = "$Root\Sunshine\build\sunshine.exe"
 $Viewer = "$Root\moonlight-qt\build\deploy-x64-release"
 
-foreach ($f in "$Root\coview\CoView.exe", $Sunshine, "$Viewer\Moonlight.exe") {
-    if (-not (Test-Path $f)) { throw "Missing $f - build it first" }
+$need = @($Sunshine, "$Viewer\Moonlight.exe")
+if (-not $NoZip) { $need += "$Root\coview\CoView.exe" }
+foreach ($f in $need) {
+    if (-not (Test-Path $f)) { throw "Missing $f - build it first (.\build zip builds what is missing)" }
 }
 
 Write-Host '[1/4] Clean dist\CoView'
 if (Test-Path $Out) { Remove-Item -Recurse -Force $Out }
 New-Item -ItemType Directory -Force -Path "$Out\host\assets", "$Out\viewer" | Out-Null
-Copy-Item "$Root\coview\CoView.exe" $Out
+if (-not $NoZip) { Copy-Item "$Root\coview\CoView.exe" $Out }
 Copy-Item "$PSScriptRoot\package-readme.txt" "$Out\README.txt"
 
 # Sunshine links everything statically (it imports only Windows DLLs); stripping drops ~400 MB of debug info.

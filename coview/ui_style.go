@@ -36,6 +36,7 @@ var (
 	cLiveTint    = s.LightDark(s.RGBA(229, 72, 77, .13), s.RGBA(255, 77, 85, .13))
 	cLiveLine    = s.LightDark(s.RGBA(229, 72, 77, .25), s.RGBA(255, 77, 85, .25))
 	cOkText      = s.LightDark(s.Hex("#18884a"), s.Hex("#6fe3a6"))
+	cSpeak       = s.LightDark(s.Hex("#1fa855"), s.Hex("#3ddc84")) // someone speaking in the voice
 	cWarnText    = s.LightDark(s.Hex("#8a5800"), s.Hex("#f5c26b"))
 	cWarnTint    = s.LightDark(s.RGBA(245, 165, 36, .14), s.RGBA(245, 165, 36, .1))
 	cWarnLine    = s.RGBA(245, 165, 36, .3)
@@ -150,6 +151,12 @@ var (
 	icHistory    = lucide(`<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>`)
 	icAlert      = lucide(`<circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/>`)
 	icArrow      = lucide(`<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>`)
+	icSend       = lucide(`<path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z"/><path d="m21.854 2.147-10.94 10.939"/>`)
+	icChat       = lucide(`<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>`)
+	icMic        = lucide(`<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/>`)
+	icMicOff     = lucide(`<line x1="2" x2="22" y1="2" y2="22"/><path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2"/><path d="M5 10v2a7 7 0 0 0 12 5"/><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12"/><line x1="12" x2="12" y1="19" y2="22"/>`)
+	icHeadphones = lucide(`<path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3"/>`)
+	icPhoneOff   = lucide(`<path d="M10.1 13.9a14 14 0 0 0 3.732 2.668 1 1 0 0 0 1.213-.303l.355-.465A2 2 0 0 1 17 15h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2 18 18 0 0 1-12.728-5.272"/><path d="M22 2 2 22"/><path d="M4.76 13.582A18 18 0 0 1 2 4a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2v3a2 2 0 0 1-.8 1.6l-.468.351a1 1 0 0 0-.292 1.233 14 14 0 0 0 .244.473"/>`)
 	icHourglass  = lucide(`<path d="M5 22h14"/><path d="M5 2h14"/><path d="M17 22v-4.17a2 2 0 0 0-.59-1.42L12 12l-4.41 4.41A2 2 0 0 0 7 17.83V22"/><path d="M7 2v4.17a2 2 0 0 0 .59 1.42L12 12l4.41-4.41A2 2 0 0 0 17 6.17V2"/>`)
 )
 

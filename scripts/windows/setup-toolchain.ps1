@@ -1,7 +1,6 @@
 # One-time Windows toolchain setup for CoView (Sunshine host + moonlight-qt viewer + MyGo shell).
 # Safe to re-run: anything already installed is skipped.
-# Run from any PowerShell window:
-#   powershell -ExecutionPolicy Bypass -File D:\PersonalD\VibeCoding\Coview\scripts\windows\setup-toolchain.ps1
+#   .\build setup
 # Versions mirror the upstream CI files (Sunshine ci-windows.yml, moonlight-qt build-win-mac.yml).
 
 $ErrorActionPreference = 'Stop'
@@ -57,13 +56,14 @@ try {
     }
     Update-Path
 
-    # 3. MSYS2 UCRT64 packages for Sunshine (same list as Sunshine CI, minus docs/installer tools)
+    # 3. MSYS2 UCRT64 packages for Sunshine (same list as Sunshine CI, minus docs/installer tools),
+    #    and meson, ninja and pkgconf for the voice libraries (build-voice-libs.ps1)
     $env:MSYSTEM = 'UCRT64'
     $bash = "$Msys\usr\bin\bash.exe"
     # First -Syu may update pacman itself and stop early, so run it twice.
     & $bash -lc 'pacman -Syu --noconfirm'
     & $bash -lc 'pacman -Syu --noconfirm'
-    $pkgs = 'git boost cmake cppwinrt curl-winssl gcc miniupnpc nlohmann-json onevpl openssl opus toolchain qt6-static MinHook' -split ' ' |
+    $pkgs = 'git boost cmake cppwinrt curl-winssl gcc miniupnpc nlohmann-json onevpl openssl opus toolchain qt6-static MinHook meson ninja pkgconf' -split ' ' |
         ForEach-Object { if ($_ -eq 'git') { $_ } else { "mingw-w64-ucrt-x86_64-$_" } }
     & $bash -lc "pacman -S --needed --noconfirm $($pkgs -join ' ')"
     if ($LASTEXITCODE -ne 0) { throw "pacman failed (exit $LASTEXITCODE)" }

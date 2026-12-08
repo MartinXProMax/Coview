@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -208,5 +210,163 @@ func TestJoinFits(t *testing.T) {
 		Avatar: make([]byte, maxAvatarBytes), Cert: id.CertPEM})
 	if len(body) > 60<<10 {
 		t.Fatalf("join of %d bytes", len(body))
+	}
+}
+
+// TestRoomChat: messages and the room's notes ride on the poll after what the member saw last,
+// cleaned and rate-limited by the owner; members on 0.2.4 and before, asking for none, get none.
+func TestRoomChat(t *testing.T) {
+	now := time.Now()
+	room := NewRoom("test", true)
+	room.now = func() time.Time { return now }
+	srv := httptest.NewServer(room.Handler())
+	defer srv.Close()
+	c := &Controller{}
+	call := func(path string, in roomRequest, out any) error { return c.post(srv.URL, path, in, out) }
+	after := func(seq int) *int { return &seq }
+	texts := func(msgs []ChatMessage) []string {
+		var out []string
+		for _, m := range msgs {
+			out = append(out, m.Name+"|"+m.Text)
+		}
+		return out
+	}
+
+	owner := room.AddOwner(Profile{Name: "A"}, "cert-a")
+	var b struct{ Token, ID string }
+	if err := call("/join", roomRequest{Passcode: room.Passcode(), Name: "B", Cert: "cert-b"}, &b); err != nil {
+		t.Fatal(err)
+	}
+	var st RoomState
+	if err := call("/chat", roomRequest{Token: b.Token, Text: "  大家好\n今晚看什么 ", ChatAfter: after(0)}, &st); err != nil {
+		t.Fatal(err)
+	}
+	if got := texts(st.Chat); !slices.Equal(got, []string{"|B 加入了房间", "B|大家好 今晚看什么"}) || st.Chat[1].From != b.ID || !slices.Contains(st.Features, "chat") {
+		t.Fatalf("chat after sending: %q %+v", got, st)
+	}
+	last := st.Chat[1].Seq
+	if err := call("/chat", roomRequest{Token: b.Token, Text: " \n "}, nil); err == nil {
+		t.Fatal("sent an empty message")
+	}
+	if err := call("/chat", roomRequest{Token: "stranger", Text: "hi"}, nil); err == nil {
+		t.Fatal("a stranger chatted")
+	}
+
+	// the owner's poll carries only what is new to it; one without ChatAfter, none
+	call("/chat", roomRequest{Token: owner, Text: strings.Repeat("长", maxChatLen+20)}, nil)
+	if err := call("/state", roomRequest{Token: owner, ChatAfter: after(last)}, &st); err != nil || len(st.Chat) != 1 ||
+		st.Chat[0].Text != strings.Repeat("长", maxChatLen) || st.Chat[0].Name != "A" {
+		t.Fatalf("owner's poll: %v %q", err, texts(st.Chat))
+	}
+	var old RoomState
+	if err := call("/state", roomRequest{Token: b.Token}, &old); err != nil || old.Chat != nil {
+		t.Fatalf("old member's poll: %v %q", err, texts(old.Chat))
+	}
+
+	// five within 3 s, then wait
+	for i := range chatBurst - 1 { // B sent one already
+		if err := call("/chat", roomRequest{Token: b.Token, Text: "x"}, nil); err != nil {
+			t.Fatalf("message %d: %v", i+2, err)
+		}
+	}
+	err := call("/chat", roomRequest{Token: b.Token, Text: "x"}, nil)
+	if re, ok := err.(*roomError); !ok || re.code != http.StatusTooManyRequests {
+		t.Fatalf("message %d: %v", chatBurst+1, err)
+	}
+	now = now.Add(chatWindow)
+	if err := call("/chat", roomRequest{Token: b.Token, Text: "x"}, nil); err != nil {
+		t.Fatalf("after the wait: %v", err)
+	}
+
+	// sharing and leaving are noted
+	call("/share", roomRequest{Token: b.Token, Action: "start", Title: "Elden Ring"}, nil)
+	call("/share", roomRequest{Token: b.Token, Action: "ready"}, nil)
+	call("/share", roomRequest{Token: owner, Action: "stop"}, nil)
+	call("/leave", roomRequest{Token: b.Token}, nil)
+	st = RoomState{}
+	call("/state", roomRequest{Token: owner, ChatAfter: after(room.chatSeq - 3)}, &st)
+	if got := texts(st.Chat); !slices.Equal(got, []string{"|B 开始共享「Elden Ring」", "|B 的共享结束了", "|B 离开了房间"}) {
+		t.Fatalf("notes: %q", got)
+	}
+
+	// someone joining sees the newest chatBatch; the owner keeps chatKeep
+	for i := range chatKeep {
+		now = now.Add(chatWindow)
+		call("/chat", roomRequest{Token: owner, Text: strconv.Itoa(i)}, nil)
+	}
+	st = RoomState{}
+	call("/state", roomRequest{Token: owner, ChatAfter: after(0)}, &st)
+	if len(st.Chat) != chatBatch || st.Chat[chatBatch-1].Text != strconv.Itoa(chatKeep-1) || len(room.chat) != chatKeep {
+		t.Fatalf("history: %d messages, the last %q; the room keeps %d", len(st.Chat), st.Chat[len(st.Chat)-1].Text, len(room.chat))
+	}
+}
+
+// TestControllerChat: a member keeps what it saw once, in order, though a send's answer and a
+// poll's cross.
+func TestControllerChat(t *testing.T) {
+	c := &Controller{}
+	msg := func(seq int) ChatMessage { return ChatMessage{Seq: seq, From: "x", Text: strconv.Itoa(seq)} }
+	if fresh := c.addChat([]ChatMessage{msg(1), msg(2)}); len(fresh) != 2 {
+		t.Fatalf("fresh %v", fresh)
+	}
+	if fresh := c.addChat([]ChatMessage{msg(2), msg(3)}); len(fresh) != 1 || fresh[0].Seq != 3 {
+		t.Fatalf("fresh %v", fresh)
+	}
+	if fresh := c.addChat([]ChatMessage{msg(1)}); fresh != nil || len(c.chat) != 3 {
+		t.Fatalf("stale answer added %v", fresh)
+	}
+	view := c.chat[:len(c.chat):len(c.chat)] // as State hands it out
+	for i := range chatKeep {
+		c.addChat([]ChatMessage{msg(4 + i)})
+	}
+	if len(c.chat) != chatKeep || c.chat[0].Seq != 4 || view[0].Seq != 1 {
+		t.Fatalf("kept %d from %d; the view handed out before now starts at %d", len(c.chat), c.chat[0].Seq, view[0].Seq)
+	}
+}
+
+// TestControllerSendChat: a member's CoView sends, and its poll brings others' messages, which it
+// tells the user of while in the background (not what was said before it joined).
+func TestControllerSendChat(t *testing.T) {
+	room := NewRoom("test", true)
+	srv := httptest.NewServer(room.Handler())
+	defer srv.Close()
+	owner := room.AddOwner(Profile{Name: "A"}, "cert-a")
+	room.say(nil, "房间开了") // before B joined
+
+	var b struct{ Token, ID string }
+	if err := (&Controller{}).post(srv.URL, "/join", roomRequest{Passcode: room.Passcode(), Name: "B", Cert: "cert-b"}, &b); err != nil {
+		t.Fatal(err)
+	}
+	alerts := make(chan string, 4)
+	c := &Controller{roomURL: srv.URL, token: b.Token, place: make(chan struct{}, 1), alert: func(msg string) { alerts <- msg }}
+	c.tick()
+	if v := c.State(); !v.CanChat || len(v.Chat) != 2 || v.Room.Chat != nil {
+		t.Fatalf("first poll: %+v", v)
+	}
+	if err := c.SendChat("我到了"); err != nil {
+		t.Fatal(err)
+	}
+	(&Controller{}).post(srv.URL, "/chat", roomRequest{Token: owner, Text: "欢迎"}, nil)
+	c.tick()
+	v := c.State()
+	if len(v.Chat) != 4 || v.Chat[2].Text != "我到了" || v.Chat[3].Name != "A" {
+		t.Fatalf("chat: %+v", v.Chat)
+	}
+	select {
+	case msg := <-alerts:
+		if msg != "A：欢迎" {
+			t.Fatalf("alert %q", msg)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no alert for A's message")
+	}
+	select {
+	case msg := <-alerts:
+		t.Fatalf("another alert: %q", msg)
+	default:
+	}
+	c.LeaveRoom()
+	if v := c.State(); v.Chat != nil {
+		t.Fatalf("chat kept after leaving: %+v", v.Chat)
 	}
 }

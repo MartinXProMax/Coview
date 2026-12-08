@@ -1,7 +1,11 @@
 // Command winres draws CoView's icon (the page's brand mark on a dark tile)
 // and writes it as the Windows icon resource rsrc_windows_amd64.syso, which
 // go build links into CoView.exe. MyGo's windows load icon 1 for their title
-// bar and taskbar button, so nothing else is needed at run time.
+// bar and taskbar button. The .syso also carries the application manifest
+// `mygo build` would write: without one, Windows treats an exe whose PE header
+// says 6.1 (what go build writes when it links with an older external linker,
+// as cgo builds do) as a Windows 7 program and refuses the layered child
+// window MyGo draws the window controls in.
 //
 //	cd coview && go generate     (or: go run ./winres [preview.png])
 package main
@@ -103,10 +107,34 @@ func draw(size int) *image.NRGBA {
 	return img
 }
 
-// syso is a COFF object with one .rsrc section: RT_ICON images 1..n and
-// RT_GROUP_ICON 1 listing them, the layout `mygo build` writes.
+// manifest mirrors the one `mygo build` writes (cmd/mygo/winres.go).
+const manifest = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>
+    </dependentAssembly>
+  </dependency>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+    </application>
+  </compatibility>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
+      <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
+    </windowsSettings>
+  </application>
+</assembly>
+`
+
+// syso is a COFF object with one .rsrc section: RT_ICON images 1..n,
+// RT_GROUP_ICON 1 listing them and RT_MANIFEST 1, the layout `mygo build`
+// writes.
 func syso(images [][]byte) []byte {
-	const rtIcon, rtGroupIcon = 3, 14
+	const rtIcon, rtGroupIcon, rtManifest = 3, 14, 24
 	var group bytes.Buffer
 	le := binary.LittleEndian
 	_ = binary.Write(&group, le, [3]uint16{0, 1, uint16(len(images))})
@@ -120,7 +148,7 @@ func syso(images [][]byte) []byte {
 	res := []struct {
 		typ  uint32
 		data [][]byte // ids 1..n
-	}{{rtIcon, images}, {rtGroupIcon, [][]byte{group.Bytes()}}}
+	}{{rtIcon, images}, {rtGroupIcon, [][]byte{group.Bytes()}}, {rtManifest, [][]byte{[]byte(manifest)}}}
 
 	// Three levels of directories (type, id, language), the data entries,
 	// then the data; data entries hold RVAs, which the linker fills in from relocations.

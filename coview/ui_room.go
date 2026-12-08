@@ -292,6 +292,18 @@ func (u *coviewUI) controls() {
 					return icFocus
 				}).Style(s.Width(18), s.Height(18))
 			})
+			chatBtn := ui.ButtonBase().Label("聊天").Tooltip(func() string {
+				if n := u.unread(); n > 0 {
+					return itoa(n) + " 条新消息，点开聊天"
+				}
+				return "打开聊天"
+			}).Hidden(func() bool { return !u.focus.Get() }).Style(iconBtn).OnClick(func() { u.focus.Set(false) })
+			chatBtn.Children(func() {
+				icon(icChat, 18)
+				ui.Text(func() string { return itoa(min(u.unread(), 99)) }).Hidden(func() bool { return u.unread() == 0 }).
+					Style(s.Position(s.Absolute), s.Top(3), s.Right(2), s.Height(16), s.MinWidth(16), s.Padding(0, 4), s.Radius(8),
+						s.FontSize(10.5), s.FontWeight(s.Semibold), s.TextAlign(s.Center), s.LineHeight(16.0/10.5), s.Background(cAccent), s.TextColor(s.Hex("#ffffff")))
+			})
 			iconButton(icPopout, "弹出为独立窗口", false).Hidden(func() bool { return !embedded() }).OnClick(func() { u.act(func() error { return u.ctrl.SetEmbed(false) }) })
 			iconButton(icFullscreen, "全屏（F，Esc 退出）", false).Hidden(func() bool { return !embedded() }).OnClick(func() { u.setFull(true) })
 			iconButton(icX, "关闭画面", false).Hidden(func() bool { return !playing() }).OnClick(func() { u.do(u.ctrl.CloseViewer) })
@@ -304,28 +316,33 @@ func (u *coviewUI) controls() {
 	})
 }
 
-// side: the invite (owner only) and who is in the room.
+// side: the invite (owner only) and who is in the room, then the chat, which takes the height
+// left; the members scroll once they would leave the chat less than its least.
 func (u *coviewUI) side(stacked func() bool) {
-	ui.Column().Hidden(func() bool { return u.focus.Get() || u.full.Get() }).Style(s.Gap(20), s.Padding(16), s.Background(cBg1), s.Dynamic(func() s.Attr {
+	ui.Column().Hidden(func() bool { return u.focus.Get() || u.full.Get() }).Style(s.Background(cBg1), s.Dynamic(func() s.Attr {
 		if stacked() {
 			return s.Of(s.Width(s.Fill), s.BorderWidth(1, 0, 0, 0), s.BorderColor(cLine), s.NoShrink(true))
 		}
-		return s.Of(s.Width(340), s.NoShrink(true), s.BorderWidth(0, 0, 0, 1), s.BorderColor(cLine), s.Overflow(s.Scroll))
+		return s.Of(s.Width(340), s.NoShrink(true), s.MinHeight(0), s.BorderWidth(0, 0, 0, 1), s.BorderColor(cLine))
 	})).Children(func() {
-		u.versionNotice()
-		ui.Show(func() bool { return u.v.Get().IsOwner }, u.invite)
-		ui.Column().Children(func() {
-			ui.Row().Style(h3, s.Gap(6), s.Margin(0, 0, 8, 0)).Children(func() {
-				ui.Text("成员")
-				ui.Text(func() string {
-					if r := u.v.Get().Room; r != nil {
-						return itoa(len(r.Members))
-					}
-					return ""
+		ui.Column().Style(s.Gap(20), s.Padding(16, 16, 12, 16), s.MinHeight(0), s.When(func() bool { return !stacked() }, s.Shrink(1), s.Overflow(s.Scroll))).Children(func() {
+			u.versionNotice()
+			ui.Show(func() bool { return u.v.Get().IsOwner }, u.invite)
+			u.voiceBar()
+			ui.Column().Children(func() {
+				ui.Row().Style(h3, s.Gap(6), s.Margin(0, 0, 8, 0)).Children(func() {
+					ui.Text("成员")
+					ui.Text(func() string {
+						if r := u.v.Get().Room; r != nil {
+							return itoa(len(r.Members))
+						}
+						return ""
+					})
 				})
+				u.members()
 			})
-			u.members()
 		})
+		u.chatPanel(stacked)
 	})
 }
 
@@ -403,7 +420,7 @@ func (u *coviewUI) members() {
 			owner := func() bool { return u.v.Get().IsOwner }
 			revealed := s.Of(s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)), ui.Animate(quick))
 			ui.Row().Group().Style(s.Gap(10), s.Padding(7, 8), s.Radius(10), s.Hover(s.Background(cSurface)), ui.Animate(quick)).Children(func() {
-				avatar(func() string { return m.Name }, 30, u.pic(func() string { return m.Avatar }))
+				u.voiceRing(m.ID, func() { avatar(func() string { return m.Name }, 30, u.pic(func() string { return m.Avatar })) })
 				ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 					ui.Row().Style(s.Gap(6)).Children(func() {
 						ui.Text(m.Name).Style(ellips, s.FontWeight(s.Medium))
@@ -411,6 +428,7 @@ func (u *coviewUI) members() {
 							ui.Text("房主").Style(tag)
 						}
 						ui.Show(func() bool { r := u.v.Get().Room; return r != nil && r.You == m.ID }, func() { ui.Text("你").Style(tag) })
+						voiceMark(m)
 						ui.Show(func() bool { return versionLess(m.Version, newestIn(u.v.Get().Room)) }, func() {
 							ui.Text("旧版本").Style(tag, s.Background(cWarnTint), s.TextColor(cWarnText)).Tooltip("CoView " + firstNonEmpty(m.Version, "0.2.2 或更早") + "，请提醒 TA 更新")
 						})
@@ -428,6 +446,9 @@ func (u *coviewUI) members() {
 						liveDot(6)
 						ui.Text("共享中")
 					})
+				})
+				ui.Show(func() bool { v := u.v.Get(); return m.Voice && v.Voice.On && v.Room != nil && v.Room.You != m.ID }, func() {
+					u.volumeButton(m, revealed)
 				})
 				if !m.Owner {
 					ui.Show(func() bool { return owner() && sharing() }, func() {

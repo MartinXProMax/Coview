@@ -10,8 +10,11 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
+
+	"coview/voice"
 )
 
 // RoomPort is where the owner's CoView serves the room.
@@ -19,6 +22,19 @@ const RoomPort = 47900
 
 // memberTimeout drops a member (and frees the share lock it holds) once it stops polling.
 const memberTimeout = 6 * time.Second
+
+// The room's chat: what the owner keeps, what one answer carries, and how fast one member may send.
+const (
+	maxChatLen  = 500             // characters of one message
+	chatKeep    = 200             // messages the owner keeps, and a member shows
+	chatBatch   = 50              // newest messages one answer carries: what someone joining sees of before
+	chatBurst   = 5               // messages one member may send...
+	chatWindow  = 3 * time.Second // ...within this long
+	featureChat = "chat"
+)
+
+// featureVoice: the owner's CoView passes voice on (see package voice), on UDP voice.Port.
+const featureVoice = "voice"
 
 // Member is one CoView in the room. Cert is its identity: the sharer's Sunshine trusts
 // every member's cert, and viewers pin the sharer's cert, so nobody pairs with a PIN.
@@ -35,6 +51,10 @@ type Member struct {
 	// picture, which POST /avatar serves: the list goes out twice a second, the picture once.
 	Bio    string `json:"bio,omitempty"`
 	Avatar string `json:"avatar,omitempty"`
+	// Voice: it is in the room's voice, everyone hears it on Slot; Muted: it turned its microphone off.
+	Voice bool `json:"voice,omitempty"`
+	Slot  int  `json:"slot,omitempty"`
+	Muted bool `json:"muted,omitempty"`
 
 	token string
 	seen  time.Time
@@ -48,6 +68,17 @@ type Share struct {
 	Ready    bool   `json:"ready"` // the sharer's host is up and accepting viewers
 }
 
+// ChatMessage is one line of the room's chat: a member's message, or a note from the room
+// itself (someone joined, left, started sharing), which has no From.
+type ChatMessage struct {
+	Seq    int    `json:"seq"`
+	From   string `json:"from,omitempty"`   // the sender's member ID, "" for a note
+	Name   string `json:"name,omitempty"`   // the sender's name as it sent, so the line still reads once it left
+	Avatar string `json:"avatar,omitempty"` // the sender's avatar's hash
+	Time   int64  `json:"time"`             // Unix milliseconds, by the owner's clock
+	Text   string `json:"text"`
+}
+
 // RoomState is what every member polls.
 type RoomState struct {
 	Name     string   `json:"name"`
@@ -55,6 +86,11 @@ type RoomState struct {
 	Members  []Member `json:"members"`
 	Share    *Share   `json:"share"`
 	You      string   `json:"you"`
+	// Features lists what the owner's CoView offers beyond 0.2.4's room ("chat"), so members
+	// hide what it lacks; none before 0.2.5.
+	Features []string `json:"features,omitempty"`
+	// Chat is the messages after the caller's ChatAfter, at most chatBatch of the newest.
+	Chat []ChatMessage `json:"chat,omitempty"`
 }
 
 // Room is the owner's in-memory room service.
@@ -66,17 +102,40 @@ type Room struct {
 	members  []*Member
 	share    *Share
 	seq      int
-	banned   map[string]bool   // certs and tokens of kicked members (disjoint strings, so one set)
-	avatars  map[string][]byte // the members' avatars, by hash
+	banned   map[string]bool        // certs and tokens of kicked members (disjoint strings, so one set)
+	avatars  map[string][]byte      // the members' avatars, by hash
+	chat     []ChatMessage          // the last chatKeep messages, oldest first
+	chatSeq  int                    // the last message's Seq
+	sent     map[string][]time.Time // when each member last sent chat, for chatBurst
+	voice    *voice.SFU             // passes the voice on; nil if this room has none
 	now      func() time.Time
 }
 
 func NewRoom(name string, allowAll bool) *Room {
 	n, _ := rand.Int(rand.Reader, big.NewInt(1000000))
-	return &Room{name: name, passcode: fmt.Sprintf("%06d", n.Int64()), allowAll: allowAll, banned: map[string]bool{}, avatars: map[string][]byte{}, now: time.Now}
+	return &Room{name: name, passcode: fmt.Sprintf("%06d", n.Int64()), allowAll: allowAll, banned: map[string]bool{}, avatars: map[string][]byte{},
+		sent: map[string][]time.Time{}, now: time.Now}
 }
 
 func (r *Room) Passcode() string { return r.passcode }
+
+// SetVoice gives the room its voice: sfu passes it on. NewSFU's gone should call VoiceGone.
+func (r *Room) SetVoice(sfu *voice.SFU) {
+	r.mu.Lock()
+	r.voice = sfu
+	r.mu.Unlock()
+}
+
+// VoiceGone notes that member id's voice connection broke.
+func (r *Room) VoiceGone(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, m := range r.members {
+		if m.ID == id {
+			m.Voice = false
+		}
+	}
+}
 
 // AddOwner registers the owner's own CoView, which then polls the room like everyone else.
 func (r *Room) AddOwner(p Profile, cert string) (token string) {
@@ -102,8 +161,59 @@ func (r *Room) SetAllowAll(v bool) {
 // ForceStop ends whoever is sharing (owner action).
 func (r *Room) ForceStop() {
 	r.mu.Lock()
-	r.share = nil
+	r.endShare()
 	r.mu.Unlock()
+}
+
+// endShare ends the share, if any, and notes it in the chat once it was up. Call with r.mu held.
+func (r *Room) endShare() {
+	if r.share != nil && r.share.Ready {
+		r.note(r.nameOf(r.share.MemberID) + " 的共享结束了")
+	}
+	r.share = nil
+}
+
+func (r *Room) nameOf(id string) string {
+	for _, m := range r.members {
+		if m.ID == id {
+			return m.Name
+		}
+	}
+	return "?"
+}
+
+// say adds a message to the chat, from m or, for nil, from the room. Call with r.mu held.
+func (r *Room) say(m *Member, text string) {
+	r.chatSeq++
+	msg := ChatMessage{Seq: r.chatSeq, Time: r.now().UnixMilli(), Text: text}
+	if m != nil {
+		msg.From, msg.Name, msg.Avatar = m.ID, m.Name, m.Avatar
+	}
+	r.chat = append(r.chat, msg)
+	if len(r.chat) > chatKeep {
+		r.chat = slices.Delete(r.chat, 0, len(r.chat)-chatKeep)
+	}
+}
+
+func (r *Room) note(text string) { r.say(nil, text) }
+
+// chatAfter is the messages after seq, at most chatBatch of the newest. Call with r.mu held.
+func (r *Room) chatAfter(seq int) []ChatMessage {
+	i, _ := slices.BinarySearchFunc(r.chat, seq+1, func(m ChatMessage, seq int) int { return m.Seq - seq })
+	i = max(i, len(r.chat)-chatBatch)
+	return slices.Clone(r.chat[i:])
+}
+
+// canSend reports whether m may send another message now, and counts it if so. Call with r.mu held.
+func (r *Room) canSend(m *Member) bool {
+	now := r.now()
+	sent := slices.DeleteFunc(r.sent[m.ID], func(t time.Time) bool { return now.Sub(t) >= chatWindow })
+	if len(sent) >= chatBurst {
+		r.sent[m.ID] = sent
+		return false
+	}
+	r.sent[m.ID] = append(sent, now)
+	return true
 }
 
 // Kick removes a member (owner action) and keeps it from rejoining with the same identity.
@@ -143,6 +253,9 @@ func (r *Room) join(p Profile, addr, cert string, owner bool) *Member {
 		r.avatars[m.Avatar] = p.Avatar
 	}
 	r.members = append(r.members, m)
+	if !owner {
+		r.note(m.Name + " 加入了房间")
+	}
 	return m
 }
 
@@ -152,7 +265,14 @@ func (r *Room) prune() {
 	for _, m := range r.members {
 		if r.now().Sub(m.seen) < memberTimeout {
 			kept = append(kept, m)
-		} else if r.share != nil && r.share.MemberID == m.ID {
+			continue
+		}
+		r.note(m.Name + " 离开了房间") // its share ending goes without saying
+		delete(r.sent, m.ID)
+		if r.voice != nil && m.Voice {
+			r.voice.Leave(m.ID)
+		}
+		if r.share != nil && r.share.MemberID == m.ID {
 			r.share = nil
 		}
 	}
@@ -178,7 +298,10 @@ func (r *Room) byToken(token string) *Member {
 }
 
 func (r *Room) state(you *Member) RoomState {
-	s := RoomState{Name: r.name, AllowAll: r.allowAll, You: you.ID}
+	s := RoomState{Name: r.name, AllowAll: r.allowAll, You: you.ID, Features: []string{featureChat}}
+	if r.voice != nil {
+		s.Features = append(s.Features, featureVoice)
+	}
 	for _, m := range r.members {
 		s.Members = append(s.Members, *m)
 	}
@@ -201,12 +324,25 @@ type roomRequest struct {
 	Title    string `json:"title"`
 	Stats    string `json:"stats"`   // state: the caller's viewer stats, "" when not watching
 	Version  string `json:"version"` // state: the caller's CoView version
+	// ChatAfter (state, chat) asks for the chat after this message, 0 for the newest chatBatch;
+	// unset, as from CoView 0.2.4 and before, the answer carries no chat.
+	ChatAfter *int   `json:"chatAfter,omitempty"`
+	Text      string `json:"text,omitempty"` // chat: the message
+	// voice: Action join (with Offer, the caller's WebRTC offer), leave or mute; Muted for join and mute
+	Offer string `json:"offer,omitempty"`
+	Muted bool   `json:"muted,omitempty"`
+}
+
+// voiceAnswer is what POST /voice answers a join with.
+type voiceAnswer struct {
+	Answer string `json:"answer"`
+	Slot   int    `json:"slot"`
 }
 
 // jpegBytes is an answer sent as the picture itself rather than as JSON.
 type jpegBytes []byte
 
-// Handler serves the room API: POST /join, /state (also the heartbeat), /share, /avatar, /leave.
+// Handler serves the room API: POST /join, /state (also the heartbeat), /share, /chat, /voice, /avatar, /leave.
 func (r *Room) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /join", func(w http.ResponseWriter, req *http.Request) {
@@ -233,7 +369,18 @@ func (r *Room) Handler() http.Handler {
 	})
 	mux.HandleFunc("POST /state", r.withMember(func(m *Member, in roomRequest) (any, int, string) {
 		m.Stats, m.Version = in.Stats, in.Version
-		return r.state(m), 0, ""
+		return r.stateWithChat(m, in), 0, ""
+	}))
+	mux.HandleFunc("POST /chat", r.withMember(func(m *Member, in roomRequest) (any, int, string) {
+		text := cleanText(in.Text, maxChatLen)
+		switch {
+		case text == "":
+			return nil, http.StatusBadRequest, "消息是空的"
+		case !r.canSend(m):
+			return nil, http.StatusTooManyRequests, "发得太快了，歇一下再发"
+		}
+		r.say(m, text)
+		return r.stateWithChat(m, in), 0, ""
 	}))
 	mux.HandleFunc("POST /share", r.withMember(func(m *Member, in roomRequest) (any, int, string) {
 		switch in.Action {
@@ -250,6 +397,9 @@ func (r *Room) Handler() http.Handler {
 			if r.share == nil || r.share.MemberID != m.ID {
 				return nil, http.StatusConflict, "你没有在共享"
 			}
+			if !r.share.Ready {
+				r.note(m.Name + " 开始共享「" + r.share.Title + "」")
+			}
 			r.share.Ready = true
 		case "title": // the sharer switched windows; same share, so viewers stay connected
 			if r.share == nil || r.share.MemberID != m.ID {
@@ -258,13 +408,14 @@ func (r *Room) Handler() http.Handler {
 			r.share.Title = in.Title
 		case "stop":
 			if r.share != nil && (r.share.MemberID == m.ID || m.Owner) {
-				r.share = nil
+				r.endShare()
 			}
 		default:
 			return nil, http.StatusBadRequest, "unknown action"
 		}
 		return r.state(m), 0, ""
 	}))
+	mux.HandleFunc("POST /voice", r.serveVoice)
 	mux.HandleFunc("POST /avatar", r.withMember(func(m *Member, in roomRequest) (any, int, string) {
 		if b, ok := r.avatars[in.Hash]; ok {
 			return jpegBytes(b), 0, ""
@@ -277,6 +428,77 @@ func (r *Room) Handler() http.Handler {
 		return map[string]bool{"ok": true}, 0, ""
 	}))
 	return mux
+}
+
+// serveVoice is POST /voice. Setting up a joining member's connection takes a moment, so it
+// runs without r.mu, between two lookups of the member with it.
+func (r *Room) serveVoice(w http.ResponseWriter, req *http.Request) {
+	var in roomRequest
+	if json.NewDecoder(http.MaxBytesReader(w, req.Body, 64<<10)).Decode(&in) != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	r.mu.Lock()
+	r.prune()
+	m := r.byToken(in.Token)
+	sfu := r.voice
+	switch {
+	case m == nil:
+		r.mu.Unlock()
+		http.Error(w, "你已不在房间里", http.StatusUnauthorized)
+		return
+	case sfu == nil:
+		r.mu.Unlock()
+		http.Error(w, "房主的 CoView 没有开启语音", http.StatusConflict)
+		return
+	case in.Action == "leave" || in.Action == "mute":
+		m.seen = r.now()
+		if in.Action == "leave" {
+			sfu.Leave(m.ID)
+			m.Voice, m.Muted = false, false
+		} else {
+			m.Muted = in.Muted
+		}
+		st := r.state(m)
+		r.mu.Unlock()
+		json.NewEncoder(w).Encode(st)
+		return
+	case in.Action != "join" || in.Offer == "":
+		r.mu.Unlock()
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	id := m.ID
+	r.mu.Unlock()
+
+	answer, slot, err := sfu.Join(id, in.Offer)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	m = r.byToken(in.Token)
+	switch {
+	case m == nil: // it left meanwhile
+		if err == nil {
+			sfu.Leave(id)
+		}
+		http.Error(w, "你已不在房间里", http.StatusUnauthorized)
+	case errors.Is(err, voice.ErrFull):
+		http.Error(w, "语音人数已满（最多 "+strconv.Itoa(voice.Slots)+" 人）", http.StatusConflict)
+	case err != nil:
+		http.Error(w, "语音连接没建立："+err.Error(), http.StatusInternalServerError)
+	default:
+		m.seen = r.now()
+		m.Voice, m.Slot, m.Muted = true, slot, in.Muted
+		json.NewEncoder(w).Encode(voiceAnswer{answer, slot})
+	}
+}
+
+// stateWithChat is the state for m, with the chat after in.ChatAfter if it asked. Call with r.mu held.
+func (r *Room) stateWithChat(m *Member, in roomRequest) RoomState {
+	s := r.state(m)
+	if in.ChatAfter != nil {
+		s.Chat = r.chatAfter(*in.ChatAfter)
+	}
+	return s
 }
 
 // withMember decodes the request, authenticates the token, refreshes the heartbeat

@@ -49,6 +49,8 @@ type coviewUI struct {
 	settingsUI
 	updateUI
 	profileUI
+	chatUI
+	voiceUI
 }
 
 func (u *coviewUI) view() {
@@ -71,6 +73,8 @@ func (u *coviewUI) view() {
 	u.initSettings(p)
 	u.initUpdates()
 	u.initProfile(p)
+	u.initChat()
+	u.initVoice()
 
 	u.poll()
 	u.scan()
@@ -246,8 +250,17 @@ func (u *coviewUI) toast() {
 		inRoom := func() bool { return u.v.Get().InRoom }
 		ui.Row().Style(s.Position(s.Absolute), s.Align(s.Start), s.Gap(10), s.Padding(12, 8, 12, 14), s.Radius(12), s.FontSize(13),
 			s.Background(cSurface2), s.BorderWidth(1), s.BorderColor(cLine2), s.Shadow(s.BoxShadow{Y: 24, Blur: 64, Spread: -12, Color: cShadowPop}),
-			s.When(inRoom, s.Right(16), s.Bottom(16), s.Width(308)),
-			s.When(func() bool { return !inRoom() }, s.Top(68), s.Left(s.AutoMargin), s.Right(s.AutoMargin), s.Width(func() s.Length { return s.Px(min(480, u.c.Size().Get().Width-32)) })),
+			// s.Dynamic, not s.When: what s.When adds must be constant, and a reactive value
+			// there panics on the main thread
+			s.Dynamic(func() s.Attr {
+				switch {
+				case !inRoom():
+					return s.Of(s.Top(68), s.Left(s.AutoMargin), s.Right(s.AutoMargin), s.Width(s.Px(min(480, u.c.Size().Get().Width-32))))
+				case u.focus.Get() || u.full.Get() || u.narrow():
+					return s.Of(s.Right(16), s.Width(308), s.Bottom(16))
+				}
+				return s.Of(s.Right(16), s.Width(308), s.Bottom(76)) // above the chat's line to write in
+			}),
 			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 300 * time.Millisecond, Ease: easeUI}}),
 			s.Enter(s.Opacity(0), s.Y(12)), s.Exit(s.Opacity(0))).
 			Label("提示").Children(func() {
@@ -282,6 +295,12 @@ func (u *coviewUI) shortcuts() {
 			}
 		})
 	}
+	// the microphone in the voice: a combination, since typing in the chat must not toggle it
+	ui.Shortcut(ui.Ctrl|ui.Shift, ui.KeyM, func() {
+		if u.v.Peek().Voice.On {
+			u.toggleMic()
+		}
+	})
 	ui.Shortcut(0, ui.KeyEscape, func() {
 		switch {
 		case u.full.Peek():

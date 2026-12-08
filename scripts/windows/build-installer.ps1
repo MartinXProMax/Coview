@@ -1,12 +1,17 @@
 # Make the CoView installer: dist\installer\windows-amd64\coview-setup-<version>-amd64.exe
-#   powershell -ExecutionPolicy Bypass -File D:\PersonalD\VibeCoding\Coview\scripts\windows\build-installer.ps1
-# Run build-sunshine.ps1 and build-moonlight.ps1 first. Needs Go (setup-toolchain.ps1). The first run
-# downloads MyGo's build tool and NSIS, which makes the installer. Settings: coview\mygo.json, coview\installer.nsh.
+#   .\build installer     (builds Sunshine, Moonlight and the voice libraries first if missing, and tests)
+# Run on its own, it needs those built already. The first run downloads MyGo's build tool and NSIS,
+# which makes the installer. Settings: coview\mygo.json, coview\installer.nsh.
 
 $ErrorActionPreference = 'Stop'
 $Root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $App = Join-Path $Root 'coview'
 $Licenses = Join-Path $Root 'dist\licenses'
+
+# Voice chat needs cgo and its C libraries (build-voice-libs.ps1); mygo builds without cgo unless
+# told, and the Go modules listed for their licenses depend on it too. A release always has voice.
+. (Join-Path $PSScriptRoot 'voice-env.ps1')
+if ($env:CGO_ENABLED -ne '1') { throw 'No voice libraries in dist\voice-libs: run .\build voice-libs (or .\build installer, which does)' }
 
 Write-Host '[1/3] Stage Sunshine and Moonlight in dist\CoView'
 & (Join-Path $PSScriptRoot 'package.ps1') -NoZip
@@ -32,6 +37,14 @@ Copy-Item "$Root\LICENSE" "$Licenses\CoView-LICENSE.txt"
 Copy-Item "$Root\Sunshine\LICENSE" "$Licenses\Sunshine-LICENSE.txt"
 Copy-Item "$Root\moonlight-qt\LICENSE" "$Licenses\Moonlight-LICENSE.txt"
 Copy-Item "$PSScriptRoot\licenses\*" $Licenses
+# The C libraries voice chat is built from (build-voice-libs.ps1), when this build has it
+$VoiceBuild = Join-Path $Root 'dist\voice-libs-build'
+if (Test-Path (Join-Path $Root 'dist\voice-libs\lib\pkgconfig\webrtc-audio-processing-1.pc')) {
+    Copy-Item "$VoiceBuild\apm\COPYING" "$Licenses\webrtc-audio-processing-LICENSE.txt"
+    Copy-Item "$VoiceBuild\apm\webrtc\PATENTS" "$Licenses\webrtc-audio-processing-PATENTS.txt"
+    Copy-Item "$VoiceBuild\absl\LICENSE" "$Licenses\abseil-cpp-LICENSE.txt"
+    Copy-Item 'C:\msys64\ucrt64\share\licenses\opus\COPYING' "$Licenses\opus-LICENSE.txt"
+}
 $GoLicenses = New-Item -ItemType Directory -Force -Path (Join-Path $Licenses 'go')
 Copy-Item (Join-Path $GoRoot 'LICENSE') "$GoLicenses\Go-LICENSE.txt"
 foreach ($m in $GoModules) {

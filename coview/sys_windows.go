@@ -22,6 +22,7 @@ var (
 	procGetWindowThreadPID    = user32.NewProc("GetWindowThreadProcessId")
 	procIsWindow              = user32.NewProc("IsWindow")
 	procIsIconic              = user32.NewProc("IsIconic")
+	procGetAsyncKeyState      = user32.NewProc("GetAsyncKeyState")
 	procSetWindowTextW        = user32.NewProc("SetWindowTextW")
 	procSetWindowPos          = user32.NewProc("SetWindowPos")
 	procGetClassNameW         = user32.NewProc("GetClassNameW")
@@ -244,4 +245,11 @@ func processPath(pid uint32) string {
 		return ""
 	}
 	return syscall.UTF16ToString(buf[:size])
+}
+
+// keyDown reports whether the key with Windows virtual-key code vk is held now, whichever
+// program has the focus (push-to-talk while a game plays).
+func keyDown(vk int) bool {
+	r, _, _ := procGetAsyncKeyState.Call(uintptr(vk))
+	return r&0x8000 != 0
 }

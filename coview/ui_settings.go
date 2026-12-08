@@ -63,6 +63,7 @@ type settingsUI struct {
 	res, fps, bitrate, codec, decoder, display   *ui.Signal[string]
 	vsync, framePacing, overlay, muteBlur, awake *ui.Signal[bool]
 	loaded                                       Playback // as saved: no need to save it again
+	voiceSettings
 }
 
 func (u *coviewUI) initSettings(p Prefs) {
@@ -78,6 +79,7 @@ func (u *coviewUI) initSettings(p Prefs) {
 		mygo.Theme.SetSource(themeSources[t]) // the view follows, and so do Windows' title buttons and dialogs
 		go u.ctrl.setPref(func(p *Prefs) { p.Theme = string(themeSources[t]) })
 	})
+	u.initVoiceSettings(p.Voice)
 	ui.Watch(u.formPlayback, func(p, _ Playback) {
 		if p != u.loaded && p.Resolution != "" {
 			u.loaded = p
@@ -216,6 +218,7 @@ func (u *coviewUI) settingsBody() {
 	groupTitle("独立窗口时", false)
 	setRow("显示方式", "", pick(u.display, optDisplay, "显示方式"))
 	setRow("不在最前面时静音", "", toggle(u.muteBlur, "不在最前面时静音"))
+	u.voiceSettingsBody()
 	u.aboutRows()
 }
 
