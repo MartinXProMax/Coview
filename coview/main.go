@@ -65,23 +65,24 @@ func main() {
 		})
 		confirmed := false
 		w.OnClose(func(e *mygo.CloseEvent) {
-			if msg := ctrl.closeWarning(); msg != "" && !confirmed {
+			if ask := ctrl.closeWarning(); ask != nil && !confirmed {
 				e.PreventDefault()
-				go func() {
-					r, _ := mygo.Dialog.Message(mygo.MessageOptions{Parent: w, Type: mygo.MessageWarning, Title: "CoView",
-						Message: msg, Detail: "确定要关闭吗？", Buttons: []string{"关闭", "取消"}, DefaultButton: 1, CancelButton: 1})
-					if r.Button == 0 {
-						confirmed = true // set before Close posts to the UI thread, which reads it there
-						w.Close()
-					}
-				}()
+				if w.IsMinimized() { // closed from the taskbar: the question shows in the window
+					w.Restore()
+				}
+				w.Focus()
+				u.askClose(*ask, func() {
+					confirmed = true // set before Close posts to the UI thread, which reads it there
+					go w.Close()
+				})
 				return
 			}
 			ctrl.endViewer()
 		})
 	})
 	err = mygo.App.Run()
-	ctrl.LeaveRoom() // never leave Sunshine or Moonlight running behind us
+	ctrl.LeaveRoom()  // never leave Sunshine or Moonlight running behind us
+	ctrl.WaitClosed() // the owner's members hear the room closed, and leave it at once
 	if err != nil {
 		log.Fatal(err)
 	}

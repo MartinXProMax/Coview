@@ -187,11 +187,27 @@ func TestScenes(t *testing.T) {
 	ctrl.mu.Lock()
 	ctrl.room = NewRoom("周五电影夜", true)
 	ctrl.token, ctrl.roomURL, ctrl.lastOK = "t", "http://127.0.0.1:1", time.Now()
-	ctrl.state = &RoomState{Name: "周五电影夜", AllowAll: true, You: "a", Members: []Member{
+	ctrl.state = &RoomState{Name: "周五电影夜", AllowAll: true, AllowInvite: true, You: "a", Members: []Member{
 		{ID: "a", Name: "Heaney", Owner: true}, {ID: "b", Name: "小明"}, {ID: "c", Name: "阿花"}}}
 	ctrl.mu.Unlock()
 	u.refresh() // now, not at the next poll: the Tester's clock is not the poller's
-	expect("room-owner", "周五电影夜", "邀请朋友", "开始共享", "小明", "阿花", "关闭房间", "聊天", "还没有人说话", "房主的 CoView 版本较旧，暂时不能聊天。")
+	expect("room-owner", "周五电影夜", "邀请朋友", "允许所有成员共享", "允许成员邀请朋友", "开始共享", "小明", "阿花", "关闭房间", "聊天", "还没有人说话", "房主的 CoView 版本较旧，暂时不能聊天。")
+	// closing the window asks in CoView's own look, not Windows' message box
+	closed := false
+	u.askClose(closeAsk{"关闭 CoView 会解散房间", "你是房主。关闭后房间就没有了，房间里的人会马上回到首页。", "解散房间并关闭"}, func() { closed = true })
+	expect("close-ask", "关闭 CoView 会解散房间", "解散房间并关闭", "取消")
+	tt.Click("取消")
+	settle()
+	if closed || u.closeOn.Peek() {
+		t.Errorf("close-ask: cancel closed %v, still open %v", closed, u.closeOn.Peek())
+	}
+	u.askClose(closeAsk{"关闭 CoView 会解散房间", "", "解散房间并关闭"}, func() { closed = true })
+	settle()
+	tt.Click("解散房间并关闭")
+	settle()
+	if !closed {
+		t.Error("close-ask: the button did not close")
+	}
 	u.openPicker(false)
 	expect("picker", "选择要共享的窗口", "刷新列表")
 	tt.Click("取消")
@@ -212,7 +228,7 @@ func TestScenes(t *testing.T) {
 	ctrl.room = nil
 	ctrl.state = &RoomState{Name: "周五电影夜", AllowAll: true, You: "b", Share: &Share{Seq: 1, MemberID: "a", Title: "Elden Ring", Ready: true},
 		Members:  []Member{{ID: "a", Name: "Heaney", Owner: true, Version: "0.2.3"}, {ID: "b", Name: "小明"}, {ID: "c", Name: "阿花", Bio: "只看不玩的云玩家"}},
-		Features: []string{featureChat}}
+		Features: []string{featureChat}, AllowInvite: true, Invite: &Invite{Passcode: "482913", Addrs: []string{"192.168.1.20"}}}
 	ctrl.chat = []ChatMessage{
 		{Seq: 1, Time: at, Text: "小明 加入了房间"},
 		{Seq: 2, From: "a", Name: "Heaney", Time: at + minute, Text: "今晚打大树守卫，谁来出主意"},
@@ -224,8 +240,15 @@ func TestScenes(t *testing.T) {
 	ctrl.mu.Unlock()
 	u.refresh() // now, not at the next poll: the Tester's clock is not the poller's
 	// the owner runs a newer CoView than this test build, which has no version
-	expect("room-member", "Heaney", "离开房间", "房间里有人用的是 CoView 0.2.3，你的是 开发版。大家版本一致时最稳，建议更新。", "更新 CoView", "旧版本",
+	expect("room-member", "Heaney", "离开房间", "邀请朋友", "房间里有人用的是 CoView 0.2.3，你的是 开发版。大家版本一致时最稳，建议更新。", "更新 CoView", "旧版本",
 		"只看不玩的云玩家", "聊天", "今晚打大树守卫，谁来出主意", "画面卡不卡？", "很流畅，60 帧", "小明 加入了房间 · 21:03", "Heaney 开始共享「Elden Ring」 · 21:06")
+	tt.Click("邀请朋友")
+	expect("room-member-invite", "复制邀请（地址和口令）", "482913"[:1], "房主允许大家邀请，复制后发给朋友就行。")
+	if tt.HasText("允许成员邀请朋友") {
+		t.Error("room-member-invite: the owner's switches show to a member")
+	}
+	tt.Click("邀请朋友")
+	settle()
 	if n := u.unread(); n != 0 {
 		t.Errorf("room-member: %d unread with the chat in view", n)
 	}
@@ -271,11 +294,15 @@ func TestScenes(t *testing.T) {
 	v.Voice = VoiceView{Can: true, On: true, Connected: true}
 	u.v.Set(v)
 	u.speaking.Set([]string{"a", "b"})
-	expect("voice-on", "语音已连接", "说话时大家都能听到")
+	if voice.Available() { // the bar shows only where CoView has voice
+		expect("voice-on", "语音已连接", "说话时大家都能听到")
+	}
 	v.Voice.Muted = true
 	u.v.Set(v)
 	u.speaking.Set([]string{"a"})
-	expect("voice-muted", "麦克风已关闭")
+	if voice.Available() {
+		expect("voice-muted", "麦克风已关闭")
+	}
 
 	tt.Resize(560, 760)
 	expect("room-narrow", "周五电影夜")
@@ -298,4 +325,7 @@ func TestScenes(t *testing.T) {
 	ctrl.mu.Unlock()
 	u.refresh()
 	expect("kicked", "你被房主移出了房间", "创建房间")
+	if r, ok := tt.Find("提示"); !ok || r.X < 0 || r.X+r.W > 1280 {
+		t.Errorf("kicked: the notice at %+v, off the window", r)
+	}
 }

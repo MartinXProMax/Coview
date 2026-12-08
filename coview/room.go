@@ -23,6 +23,11 @@ const RoomPort = 47900
 // memberTimeout drops a member (and frees the share lock it holds) once it stops polling.
 const memberTimeout = 6 * time.Second
 
+// closedMsg is what every member's next request hears once the owner closed the room. It comes as
+// 401, as being kicked does, so that members on 0.3.0 and before go back to the lobby at once too,
+// rather than waiting out memberTimeout.
+const closedMsg = "房主关闭了房间"
+
 // The room's chat: what the owner keeps, what one answer carries, and how fast one member may send.
 const (
 	maxChatLen  = 500             // characters of one message
@@ -79,13 +84,22 @@ type ChatMessage struct {
 	Text   string `json:"text"`
 }
 
+// Invite is what a friend needs to join: the passcode and every address of the owner's PC.
+type Invite struct {
+	Passcode string   `json:"passcode"`
+	Addrs    []string `json:"addrs"`
+}
+
 // RoomState is what every member polls.
 type RoomState struct {
-	Name     string   `json:"name"`
-	AllowAll bool     `json:"allowAll"` // false: only the owner may share
-	Members  []Member `json:"members"`
-	Share    *Share   `json:"share"`
-	You      string   `json:"you"`
+	Name     string `json:"name"`
+	AllowAll bool   `json:"allowAll"` // false: only the owner may share
+	// AllowInvite: members may invite friends, so Invite comes to them; false before 0.3.1.
+	AllowInvite bool     `json:"allowInvite,omitempty"`
+	Invite      *Invite  `json:"invite,omitempty"`
+	Members     []Member `json:"members"`
+	Share       *Share   `json:"share"`
+	You         string   `json:"you"`
 	// Features lists what the owner's CoView offers beyond 0.2.4's room ("chat"), so members
 	// hide what it lacks; none before 0.2.5.
 	Features []string `json:"features,omitempty"`
@@ -95,26 +109,30 @@ type RoomState struct {
 
 // Room is the owner's in-memory room service.
 type Room struct {
-	mu       sync.Mutex
-	name     string
-	passcode string
-	allowAll bool
-	members  []*Member
-	share    *Share
-	seq      int
-	banned   map[string]bool        // certs and tokens of kicked members (disjoint strings, so one set)
-	avatars  map[string][]byte      // the members' avatars, by hash
-	chat     []ChatMessage          // the last chatKeep messages, oldest first
-	chatSeq  int                    // the last message's Seq
-	sent     map[string][]time.Time // when each member last sent chat, for chatBurst
-	voice    *voice.SFU             // passes the voice on; nil if this room has none
-	now      func() time.Time
+	mu          sync.Mutex
+	name        string
+	passcode    string
+	allowAll    bool
+	allowInvite bool
+	addrs       []string // the owner's addresses, for the invite
+	members     []*Member
+	share       *Share
+	seq         int
+	banned      map[string]bool        // certs and tokens of kicked members (disjoint strings, so one set)
+	avatars     map[string][]byte      // the members' avatars, by hash
+	chat        []ChatMessage          // the last chatKeep messages, oldest first
+	chatSeq     int                    // the last message's Seq
+	sent        map[string][]time.Time // when each member last sent chat, for chatBurst
+	voice       *voice.SFU             // passes the voice on; nil if this room has none
+	closed      bool                   // the owner closed it: every request hears closedMsg
+	told        map[string]bool        // members who heard it closed, by ID
+	now         func() time.Time
 }
 
 func NewRoom(name string, allowAll bool) *Room {
 	n, _ := rand.Int(rand.Reader, big.NewInt(1000000))
-	return &Room{name: name, passcode: fmt.Sprintf("%06d", n.Int64()), allowAll: allowAll, banned: map[string]bool{}, avatars: map[string][]byte{},
-		sent: map[string][]time.Time{}, now: time.Now}
+	return &Room{name: name, passcode: fmt.Sprintf("%06d", n.Int64()), allowAll: allowAll, allowInvite: true, banned: map[string]bool{},
+		avatars: map[string][]byte{}, sent: map[string][]time.Time{}, told: map[string]bool{}, now: time.Now}
 }
 
 func (r *Room) Passcode() string { return r.passcode }
@@ -156,6 +174,55 @@ func (r *Room) SetAllowAll(v bool) {
 	r.mu.Lock()
 	r.allowAll = v
 	r.mu.Unlock()
+}
+
+// SetAllowInvite lets members invite friends (they get the passcode and addresses), or not.
+func (r *Room) SetAllowInvite(v bool) {
+	r.mu.Lock()
+	r.allowInvite = v
+	r.mu.Unlock()
+}
+
+// SetAddrs is where friends can reach the owner's PC, for the invite members get.
+func (r *Room) SetAddrs(addrs []string) {
+	r.mu.Lock()
+	r.addrs = slices.Clone(addrs)
+	r.mu.Unlock()
+}
+
+// OwnerAvatar is the owner's avatar and its hash, for lobbies around: nil and "" for none.
+func (r *Room) OwnerAvatar() (hash string, jpg []byte) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, m := range r.members {
+		if m.Owner && m.Avatar != "" {
+			return m.Avatar, r.avatars[m.Avatar]
+		}
+	}
+	return "", nil
+}
+
+// Close ends the room: from now on members hear closedMsg on their next request, which comes
+// within pollInterval, and leave. Untold says when they all have.
+func (r *Room) Close() {
+	r.mu.Lock()
+	r.closed = true
+	r.mu.Unlock()
+}
+
+// Untold is how many members have not heard yet that the room closed; one that stopped
+// polling drops out after memberTimeout, as ever.
+func (r *Room) Untold() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.prune()
+	n := 0
+	for _, m := range r.members {
+		if !m.Owner && !r.told[m.ID] {
+			n++
+		}
+	}
+	return n
 }
 
 // ForceStop ends whoever is sharing (owner action).
@@ -298,7 +365,10 @@ func (r *Room) byToken(token string) *Member {
 }
 
 func (r *Room) state(you *Member) RoomState {
-	s := RoomState{Name: r.name, AllowAll: r.allowAll, You: you.ID, Features: []string{featureChat}}
+	s := RoomState{Name: r.name, AllowAll: r.allowAll, AllowInvite: r.allowInvite, You: you.ID, Features: []string{featureChat}}
+	if r.allowInvite || you.Owner {
+		s.Invite = &Invite{Passcode: r.passcode, Addrs: slices.Clone(r.addrs)}
+	}
 	if r.voice != nil {
 		s.Features = append(s.Features, featureVoice)
 	}
@@ -342,13 +412,30 @@ type voiceAnswer struct {
 // jpegBytes is an answer sent as the picture itself rather than as JSON.
 type jpegBytes []byte
 
-// Handler serves the room API: POST /join, /state (also the heartbeat), /share, /chat, /voice, /avatar, /leave.
+// Handler serves the room API: POST /join, /state (also the heartbeat), /share, /chat, /voice, /avatar, /leave;
+// and GET /owner-avatar, which needs no passcode: lobbies around show it with the room, as they show the owner's name.
 func (r *Room) Handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /owner-avatar", func(w http.ResponseWriter, req *http.Request) {
+		_, jpg := r.OwnerAvatar()
+		if jpg == nil {
+			http.Error(w, "房主没有头像", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Write(jpg)
+	})
 	mux.HandleFunc("POST /join", func(w http.ResponseWriter, req *http.Request) {
 		var in roomRequest
 		if json.NewDecoder(http.MaxBytesReader(w, req.Body, 64<<10)).Decode(&in) != nil || cleanName(in.Name) == "" || in.Cert == "" {
 			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		r.mu.Lock()
+		closed := r.closed
+		r.mu.Unlock()
+		if closed {
+			http.Error(w, "这个房间已经关闭了", http.StatusGone)
 			return
 		}
 		if in.Passcode != r.passcode {
@@ -443,6 +530,11 @@ func (r *Room) serveVoice(w http.ResponseWriter, req *http.Request) {
 	m := r.byToken(in.Token)
 	sfu := r.voice
 	switch {
+	case r.closed:
+		r.tell(m)
+		r.mu.Unlock()
+		http.Error(w, closedMsg, http.StatusUnauthorized)
+		return
 	case m == nil:
 		r.mu.Unlock()
 		http.Error(w, "你已不在房间里", http.StatusUnauthorized)
@@ -492,6 +584,13 @@ func (r *Room) serveVoice(w http.ResponseWriter, req *http.Request) {
 	}
 }
 
+// tell notes that m (if a member) heard that the room closed. Call with r.mu held.
+func (r *Room) tell(m *Member) {
+	if m != nil {
+		r.told[m.ID] = true
+	}
+}
+
 // stateWithChat is the state for m, with the chat after in.ChatAfter if it asked. Call with r.mu held.
 func (r *Room) stateWithChat(m *Member, in roomRequest) RoomState {
 	s := r.state(m)
@@ -514,6 +613,11 @@ func (r *Room) withMember(f func(m *Member, in roomRequest) (any, int, string)) 
 		defer r.mu.Unlock()
 		r.prune()
 		m := r.byToken(in.Token)
+		if r.closed {
+			r.tell(m)
+			http.Error(w, closedMsg, http.StatusUnauthorized)
+			return
+		}
 		if m == nil {
 			msg := "你已不在房间里（掉线太久）"
 			if r.banned[in.Token] {

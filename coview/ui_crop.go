@@ -76,7 +76,7 @@ func (v cropView) rect() image.Rectangle {
 // cropDialog shows the picture being cropped under a circle: dragging moves it, the wheel, a
 // pinch, the slider and + and - zoom it, and the arrows move it once the picture has the focus.
 func (u *coviewUI) cropDialog() {
-	ui.DialogFor(u.cropping, func(p *cropping, panel ui.Element) {
+	modalFor(u, u.cropping, "调整头像", cropStage+48, func(p *cropping, panel ui.Element) {
 		short := float64(min(p.w, p.h))
 		// The crop's side is never under minAvatarPx pixels, which blur once enlarged.
 		maxZoom := min(cropMaxZoom, max(1, short/minAvatarPx))
@@ -95,90 +95,83 @@ func (u *coviewUI) cropDialog() {
 		px := func(f func() float64) func() s.Length { return func() s.Length { return s.Px(float32(f())) } }
 		offset := func(f func() float64) func() s.Length { return func() s.Length { return s.Offset(float32(f())) } }
 
-		panel.Label("调整头像").Style(s.Width(cropStage+40), s.Gap(14), s.Padding(20), s.Radius(16), s.Background(cSurface))
-		ui.Row().Style(s.Align(s.Start), s.Gap(12)).Children(func() {
-			ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-				ui.Text("调整头像").Style(s.FontSize(17), s.FontWeight(s.Semibold))
-				ui.Text("拖动图片选择要显示的部分，滚轮或滑块缩放。").Style(s.Margin(4, 0, 0, 0), muted)
+		dialogHead(icCamera, toneNeutral, "调整头像", "拖动图片选择要显示的部分，滚轮或滑块缩放。", func() { u.cropping.Set(nil) })
+
+		ui.Column().Style(s.Gap(14), s.Padding(14, 24, 0, 24)).Children(func() {
+			var from ui.Point
+			var start cropView
+			stage := ui.Box().Label("头像取景，可拖动，方向键移动，加减号缩放").Focusable().Style(s.Width(px(side)), s.Height(px(side)), s.NoShrink(true),
+				s.AlignSelf(s.Center), s.Radius(12), s.Overflow(s.Clip), s.Background(cSurface3),
+				s.Cursor(func() s.CursorShape {
+					if dragging.Get() {
+						return s.CursorGrabbing
+					}
+					return s.CursorGrab
+				}))
+			stage.OnPointer(func(ev ui.PointerEvent) {
+				switch ev.Kind {
+				case ui.PointerPress:
+					if ev.Button == 0 {
+						from, start = ev.Window, at.Peek()
+						dragging.Set(true)
+					}
+				case ui.PointerMove:
+					if dragging.Peek() {
+						k := ui.Untrack(side) * cropCircle / start.side
+						move(start.x-float64(ev.Window.X-from.X)/k, start.y-float64(ev.Window.Y-from.Y)/k)
+					}
+				case ui.PointerRelease, ui.PointerCancel:
+					dragging.Set(false)
+				}
 			})
-			iconButton(icX, "关闭", false).Style(s.Margin(-6, -8, 0, 0)).OnClick(func() { u.cropping.Set(nil) })
+			stage.OnScroll(func(ev ui.ScrollEvent) bool {
+				// A wheel's notch zooms by about a tenth; a touchpad's scrolling as smoothly.
+				zoomBy(math.Exp(-float64(ev.DY) / 400))
+				return true
+			})
+			stage.OnPinch(func(pn ui.Pinch) { zoomBy(float64(pn.Scale)) })
+			stage.OnKey(func(ev ui.KeyEvent) bool {
+				step := 8 / ui.Untrack(k) // DIPs, in the picture's pixels
+				v := at.Peek()
+				switch ev.Key {
+				case ui.KeyLeft:
+					move(v.x-step, v.y)
+				case ui.KeyRight:
+					move(v.x+step, v.y)
+				case ui.KeyUp:
+					move(v.x, v.y-step)
+				case ui.KeyDown:
+					move(v.x, v.y+step)
+				case ui.KeyEqual:
+					zoomBy(1.1)
+				case ui.KeyMinus:
+					zoomBy(1 / 1.1)
+				default:
+					return false
+				}
+				return true
+			})
+			stage.Children(func() {
+				ui.Image(p.bmp).Label("要裁剪的图片").Style(s.Position(s.Absolute),
+					s.Left(offset(func() float64 { return side()/2 - at.Get().x*k() })),
+					s.Top(offset(func() float64 { return side()/2 - at.Get().y*k() })),
+					s.Width(px(func() float64 { return float64(p.w) * k() })),
+					s.Height(px(func() float64 { return float64(p.h) * k() })))
+				// The circle, ringed, and the picture outside it dimmed by its shadow.
+				edge := px(func() float64 { return side() * (1 - cropCircle) / 2 })
+				circle := px(func() float64 { return side() * cropCircle })
+				ui.Box().Style(s.Position(s.Absolute), s.Left(edge), s.Top(edge), s.Width(circle), s.Height(circle), s.Radius(cropStage), // half its side or more: a circle
+					s.BorderWidth(2), s.BorderColor(s.RGBA(255, 255, 255, .9)), s.Shadow(s.BoxShadow{Spread: cropStage, Color: s.RGBA(0, 0, 0, .5)}))
+			})
+
+			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.TextColor(cText2)).Children(func() {
+				iconButton(icZoomOut, "缩小", true).Disabled(func() bool { return zoom.Get() <= 1 }).OnClick(func() { zoomBy(1 / 1.25) })
+				ui.Slider(zoom, 1, maxZoom).Label("缩放").Disabled(maxZoom <= 1).Style(s.Grow(1))
+				iconButton(icZoomIn, "放大", true).Disabled(func() bool { return zoom.Get() >= maxZoom }).OnClick(func() { zoomBy(1.25) })
+			})
 		})
 
-		var from ui.Point
-		var start cropView
-		stage := ui.Box().Label("头像取景，可拖动，方向键移动，加减号缩放").Focusable().Style(s.Width(px(side)), s.Height(px(side)), s.NoShrink(true),
-			s.AlignSelf(s.Center), s.Radius(12), s.Overflow(s.Clip), s.Background(cSurface3),
-			s.Cursor(func() s.CursorShape {
-				if dragging.Get() {
-					return s.CursorGrabbing
-				}
-				return s.CursorGrab
-			}))
-		stage.OnPointer(func(ev ui.PointerEvent) {
-			switch ev.Kind {
-			case ui.PointerPress:
-				if ev.Button == 0 {
-					from, start = ev.Window, at.Peek()
-					dragging.Set(true)
-				}
-			case ui.PointerMove:
-				if dragging.Peek() {
-					k := ui.Untrack(side) * cropCircle / start.side
-					move(start.x-float64(ev.Window.X-from.X)/k, start.y-float64(ev.Window.Y-from.Y)/k)
-				}
-			case ui.PointerRelease, ui.PointerCancel:
-				dragging.Set(false)
-			}
-		})
-		stage.OnScroll(func(ev ui.ScrollEvent) bool {
-			// A wheel's notch zooms by about a tenth; a touchpad's scrolling as smoothly.
-			zoomBy(math.Exp(-float64(ev.DY) / 400))
-			return true
-		})
-		stage.OnPinch(func(pn ui.Pinch) { zoomBy(float64(pn.Scale)) })
-		stage.OnKey(func(ev ui.KeyEvent) bool {
-			step := 8 / ui.Untrack(k) // DIPs, in the picture's pixels
-			v := at.Peek()
-			switch ev.Key {
-			case ui.KeyLeft:
-				move(v.x-step, v.y)
-			case ui.KeyRight:
-				move(v.x+step, v.y)
-			case ui.KeyUp:
-				move(v.x, v.y-step)
-			case ui.KeyDown:
-				move(v.x, v.y+step)
-			case ui.KeyEqual:
-				zoomBy(1.1)
-			case ui.KeyMinus:
-				zoomBy(1 / 1.1)
-			default:
-				return false
-			}
-			return true
-		})
-		stage.Children(func() {
-			ui.Image(p.bmp).Label("要裁剪的图片").Style(s.Position(s.Absolute),
-				s.Left(offset(func() float64 { return side()/2 - at.Get().x*k() })),
-				s.Top(offset(func() float64 { return side()/2 - at.Get().y*k() })),
-				s.Width(px(func() float64 { return float64(p.w) * k() })),
-				s.Height(px(func() float64 { return float64(p.h) * k() })))
-			// The circle, ringed, and the picture outside it dimmed by its shadow.
-			edge := px(func() float64 { return side() * (1 - cropCircle) / 2 })
-			circle := px(func() float64 { return side() * cropCircle })
-			ui.Box().Style(s.Position(s.Absolute), s.Left(edge), s.Top(edge), s.Width(circle), s.Height(circle), s.Radius(cropStage), // half its side or more: a circle
-				s.BorderWidth(2), s.BorderColor(s.RGBA(255, 255, 255, .9)), s.Shadow(s.BoxShadow{Spread: cropStage, Color: s.RGBA(0, 0, 0, .5)}))
-		})
-
-		ui.Row().Style(s.Gap(6), s.Align(s.Center), s.TextColor(cText2)).Children(func() {
-			iconButton(icZoomOut, "缩小", true).Disabled(func() bool { return zoom.Get() <= 1 }).OnClick(func() { zoomBy(1 / 1.25) })
-			ui.Slider(zoom, 1, maxZoom).Label("缩放").Disabled(maxZoom <= 1).Style(s.Grow(1))
-			iconButton(icZoomIn, "放大", true).Disabled(func() bool { return zoom.Get() >= maxZoom }).OnClick(func() { zoomBy(1.25) })
-		})
-
-		ui.Row().Style(s.Gap(8), s.Margin(4, 0, 0, 0)).Children(func() {
-			button("换一张", nil, btnGhost).Disabled(saving).OnClick(u.pickAvatar)
-			ui.Spacer()
+		dialogFoot(func() { button("换一张", nil, btnGhost).Disabled(saving).OnClick(u.pickAvatar) }, func() {
 			button("取消", nil, btn).OnClick(func() { u.cropping.Set(nil) })
 			button(func() string {
 				if saving.Get() {

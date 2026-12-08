@@ -191,35 +191,45 @@ func (u *coviewUI) pic(hash func() string) func() *ui.Bitmap {
 	}
 }
 
-// watchAvatars fetches each room member's avatar once, as its hash shows up in the room. One that
-// fails is asked for again as the room next changes, 5 s on.
+// watchAvatars fetches each room member's avatar once, as its hash shows up in the room, and the
+// avatar of each room's owner the lobby lists. One that fails is asked for again as the room
+// next changes (or the lobby looks again), 5 s on.
 func (u *coviewUI) watchAvatars() {
 	ui.Effect(func() {
 		r := u.v.Get().Room
 		if r == nil {
 			return
 		}
-		have := u.pics.Peek()
 		for _, m := range r.Members {
-			h := m.Avatar
-			if h == "" || u.asked[h] || have[h] != nil {
-				continue
-			}
-			u.asked[h] = true
-			go func() {
-				b, err := u.ctrl.Avatar(h)
-				u.c.Post(func() {
-					if err != nil {
-						u.c.After(5*time.Second, func() { delete(u.asked, h) })
-						return
-					}
-					if bm, err := ui.DecodeBitmap(b); err == nil {
-						u.addPic(h, bm)
-					}
-				})
-			}()
+			u.fetchPic(m.Avatar, func() ([]byte, error) { return u.ctrl.Avatar(m.Avatar) })
 		}
 	})
+	ui.Effect(func() {
+		for _, r := range u.found.Get() {
+			u.fetchPic(r.Avatar, func() ([]byte, error) { return u.ctrl.RoomAvatar(r.Addr, r.Avatar) })
+		}
+	})
+}
+
+// fetchPic gets the avatar of hash with get, off the main thread, unless the window has it or
+// is getting it already.
+func (u *coviewUI) fetchPic(h string, get func() ([]byte, error)) {
+	if h == "" || u.asked[h] || u.pics.Peek()[h] != nil {
+		return
+	}
+	u.asked[h] = true
+	go func() {
+		b, err := get()
+		u.c.Post(func() {
+			if err != nil {
+				u.c.After(5*time.Second, func() { delete(u.asked, h) })
+				return
+			}
+			if bm, err := ui.DecodeBitmap(b); err == nil {
+				u.addPic(h, bm)
+			}
+		})
+	}()
 }
 
 // forgetAvatars drops the room's avatars, as the window leaves it; its own stays.

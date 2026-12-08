@@ -58,7 +58,7 @@ func (u *coviewUI) createCard() {
 			ui.TextInput(u.roomName).Placeholder("例如：周五电影夜").Label("房间名").Style(field)
 		})
 		labeled("谁可以共享", func() {
-			ui.Segmented(u.ownerOnly, "所有成员", "仅房主").Label("谁可以共享").Style(s.Width(s.Fill))
+			segmented(u.ownerOnly, "谁可以共享", "所有成员", "仅房主").Style(s.Height(38))
 		})
 		button("创建房间", nil, btnPrimary, btnLg, s.Width(s.Fill)).OnClick(func() {
 			name, all := firstNonEmpty(u.roomName.Peek(), ui.Untrack(u.shownName)+" 的房间"), u.ownerOnly.Peek() == 0
@@ -129,7 +129,7 @@ func (u *coviewUI) foundRooms() {
 			ui.Show(func() bool { return len(u.found.Get()) == 0 }, func() {
 				note("没找到房间。确认朋友已经创建了房间，或者在下面直接填地址。", false)
 			})
-			ui.For(u.found, func(r FoundRoom) string { return r.ID + r.Addr }, func(r FoundRoom) {
+			ui.For(u.found, func(r FoundRoom) string { return r.ID + r.Addr + r.Name + r.Avatar + itoa(r.Members) }, func(r FoundRoom) {
 				on := func() bool { return u.picked.Get() == r.Addr }
 				ui.ButtonBase().Label(r.Name).Style(s.Width(s.Fill), s.Gap(10), s.Padding(9, 10), s.Radius(10), s.BorderWidth(1), s.BorderColor(cLine),
 					s.Background(cSurface2), s.Justify(s.Start), s.Cursor(s.CursorPointer), ui.Animate(press), s.Hover(s.Background(cSurface3)), s.Pressed(s.Scale(.98)),
@@ -137,7 +137,7 @@ func (u *coviewUI) foundRooms() {
 					u.picked.Set(r.Addr)
 					u.joinAddr.Set(r.Addr)
 				}).Children(func() {
-					avatar(func() string { return r.Owner }, 30)
+					avatar(func() string { return r.Owner }, 30, u.pic(func() string { return r.Avatar }))
 					ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 						ui.Text(r.Name).Style(ellips, s.FontWeight(s.Medium))
 						ui.Text("房主 "+r.Owner+" · "+itoa(r.Members)+" 人").Style(s.FontSize(12), s.TextColor(cText3))

@@ -19,16 +19,19 @@ type coviewUI struct {
 	win  *mygo.Window // nil in tests
 	c    *ui.Context
 
-	v        *ui.Signal[View]   // the last State
-	errMsg   *ui.Signal[string] // the last action's error
-	shut     *ui.Signal[string] // the message the user closed, so it stays closed
-	settings *ui.Signal[bool]   // the settings drawer is open
-	focus    *ui.Signal[bool]   // 专注观看: just the picture and its controls
-	full     *ui.Signal[bool]   // the picture fills the screen
-	kick     *ui.Signal[Member] // asking whether to remove this member
-	picker   *ui.Signal[bool]   // the window picker is open
-	switchTo *ui.Signal[bool]   // the picker switches the running share rather than starting one
-	windows  *ui.Signal[[]Window]
+	v         *ui.Signal[View]   // the last State
+	errMsg    *ui.Signal[string] // the last action's error
+	shut      *ui.Signal[string] // the message the user closed, so it stays closed
+	settings  *ui.Signal[bool]   // the settings drawer is open
+	focus     *ui.Signal[bool]   // 专注观看: just the picture and its controls
+	full      *ui.Signal[bool]   // the picture fills the screen
+	kick      *ui.Signal[Member] // asking whether to remove this member
+	picker    *ui.Signal[bool]   // the window picker is open
+	switchTo  *ui.Signal[bool]   // the picker switches the running share rather than starting one
+	windows   *ui.Signal[[]Window]
+	closeOn   *ui.Signal[bool] // asking before closing CoView ends a room or a share
+	closeWhat closeAsk
+	closeGo   func() // closes CoView, once the user said so
 
 	// lobby
 	nick, roomName, joinAddr, joinCode *ui.Signal[string]
@@ -61,6 +64,7 @@ func (u *coviewUI) view() {
 	u.errMsg, u.shut = ui.NewSignal(""), ui.NewSignal("")
 	u.settings, u.focus, u.full, u.picker, u.switchTo = ui.NewSignal(false), ui.NewSignal(false), ui.NewSignal(false), ui.NewSignal(false), ui.NewSignal(false)
 	u.kick = ui.NewSignal(Member{})
+	u.closeOn = ui.NewSignal(false)
 	u.windows = ui.NewSignalFunc([]Window(nil), nil)
 	u.nick, u.roomName, u.joinAddr, u.joinCode = ui.NewSignal(p.Nick), ui.NewSignal(""), ui.NewSignal(p.JoinAddr), ui.NewSignal("")
 	u.ownerOnly = ui.NewSignal(0)
@@ -92,6 +96,7 @@ func (u *coviewUI) view() {
 	u.kickDialog()
 	u.updateDialog()
 	u.cropDialog()
+	u.closeDialog()
 	u.shortcuts()
 	u.watchStage()
 	u.watchAvatars()
@@ -248,14 +253,16 @@ func (u *coviewUI) toast() {
 	})
 	ui.Show(func() bool { return msg.Get() != "" }, func() {
 		inRoom := func() bool { return u.v.Get().InRoom }
-		ui.Row().Style(s.Position(s.Absolute), s.Align(s.Start), s.Gap(10), s.Padding(12, 8, 12, 14), s.Radius(12), s.FontSize(13),
-			s.Background(cSurface2), s.BorderWidth(1), s.BorderColor(cLine2), s.Shadow(s.BoxShadow{Y: 24, Blur: 64, Spread: -12, Color: cShadowPop}),
+		ui.Row().Style(s.Position(s.Absolute), s.Align(s.Center), s.Gap(12), s.Padding(10, 8, 10, 10), s.Radius(14), s.FontSize(13), s.LineHeight(1.5),
+			s.Background(cSurface), s.BorderWidth(1), s.BorderColor(cLine2), s.Shadow(s.BoxShadow{Y: 24, Blur: 64, Spread: -12, Color: cShadowPop}),
 			// s.Dynamic, not s.When: what s.When adds must be constant, and a reactive value
 			// there panics on the main thread
 			s.Dynamic(func() s.Attr {
 				switch {
-				case !inRoom():
-					return s.Of(s.Top(68), s.Left(s.AutoMargin), s.Right(s.AutoMargin), s.Width(s.Px(min(480, u.c.Size().Get().Width-32))))
+				case !inRoom(): // centered under the header; auto margins don't center what is placed absolutely
+					w := u.c.Size().Get().Width
+					width := min(480, w-32)
+					return s.Of(s.Top(68), s.Left((w-width)/2), s.Width(s.Px(width)))
 				case u.focus.Get() || u.full.Get() || u.narrow():
 					return s.Of(s.Right(16), s.Width(308), s.Bottom(16))
 				}
@@ -264,9 +271,9 @@ func (u *coviewUI) toast() {
 			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 300 * time.Millisecond, Ease: easeUI}}),
 			s.Enter(s.Opacity(0), s.Y(12)), s.Exit(s.Opacity(0))).
 			Label("提示").Children(func() {
-			icon(icAlert, 18).Style(s.TextColor(cDanger), s.Margin(1, 0, 0, 0))
+			toneIcon(icAlert, toneDanger, 30)
 			ui.Text(msg).Style(s.Grow(1), s.MinWidth(0))
-			iconButton(icX, "关闭提示", true).Style(s.Margin(-4, 0)).OnClick(func() { u.shut.Set(msg.Peek()) })
+			iconButton(icX, "关闭提示", true).Style(s.AlignSelf(s.Start)).OnClick(func() { u.shut.Set(msg.Peek()) })
 		})
 	})
 }
@@ -348,13 +355,14 @@ func (u *coviewUI) watchStage() {
 		u.picker.Get()
 		u.kick.Get()
 		u.updateOn.Get()
+		u.closeOn.Get()
 		u.reportStage()
 	})
 }
 
 func (u *coviewUI) reportStage() {
 	var r [4]float32
-	covered := u.picker.Peek() || u.kick.Peek() != (Member{}) || u.updateOn.Peek() ||
+	covered := u.picker.Peek() || u.kick.Peek() != (Member{}) || u.updateOn.Peek() || u.closeOn.Peek() ||
 		u.settings.Peek() && (u.focus.Peek() || u.c.Size().Peek().Width < 900)
 	if u.v.Peek().InRoom && u.ph.Peek().Embedded && !covered {
 		b := u.stage.LayoutBounds()

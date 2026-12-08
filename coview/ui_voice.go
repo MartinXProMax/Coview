@@ -262,21 +262,30 @@ func (u *coviewUI) voiceSettingsBody() {
 	if !voice.Available() {
 		return
 	}
-	groupTitle("语音", false)
-	device := func(name string, sig *ui.Signal[string], there *ui.Signal[[]string]) {
-		ui.Column().Style(s.Gap(6), s.Padding(9, 0), s.BorderWidth(0, 0, 1, 0), s.BorderColor(cLine)).Children(func() {
-			ui.Text(name)
+	device := func(ic *ui.SVG, name string, sig *ui.Signal[string], there *ui.Signal[[]string]) {
+		ui.Column().Style(s.Gap(8), s.Padding(12, 0)).Children(func() {
+			ui.Row().Style(s.Gap(6), s.TextColor(cText2)).Children(func() {
+				icon(ic, 14)
+				ui.Text(name).Style(s.TextColor(cText))
+			})
 			ui.Select(sig, func() []string { return deviceChoices(sig.Get(), there.Get()) }).Label(name).Style(s.Width(s.Fill), s.FontSize(13))
 		})
 	}
-	device("麦克风", u.mic, u.mics)
-	device("扬声器", u.speaker, u.speakers)
-	setRow("说话方式", "", func() {
-		ui.Segmented(u.talkMode, "自动检测", "按键说话").Label("说话方式").Style(s.Width(176), s.NoShrink(true), s.FontSize(13))
+	section(icMic, "语音", nil, func() {
+		device(icMic, "麦克风", u.mic, u.mics)
+		rule()
+		device(icVol, "扬声器", u.speaker, u.speakers)
+		rule()
+		ui.Column().Style(s.Gap(8), s.Padding(12, 0)).Children(func() {
+			ui.Text("说话方式")
+			segmented(u.talkMode, "说话方式", "自动检测", "按键说话")
+		})
+		ui.Show(func() bool { return u.talkMode.Get() == 1 }, func() {
+			rule()
+			pickRow("说话键", "按住时说话，在游戏里也能按", u.talkKey, optTalkKey)
+		})
+		rule()
+		pickRow("降噪", "风扇、键盘声太吵时调高", u.noise, optNoise)
 	})
-	ui.Show(func() bool { return u.talkMode.Get() == 1 }, func() {
-		setRow("说话键", "按住时说话，在游戏里也能按", pick(u.talkKey, optTalkKey, "说话键"))
-	})
-	setRow("降噪", "风扇、键盘声太吵时调高", pick(u.noise, optNoise, "降噪"))
-	ui.Text("换麦克风、扬声器或降噪时，语音会重新连接一下。").Style(s.FontSize(12.5), s.TextColor(cText3), s.Margin(8, 0, 0, 0))
+	ui.Text("换麦克风、扬声器或降噪时，语音会重新连接一下。").Style(hint, s.Margin(8, 2, 0, 2))
 }

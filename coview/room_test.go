@@ -115,15 +115,178 @@ func TestRoomKick(t *testing.T) {
 	}
 }
 
+// TestRoomClose: once the owner closes the room, every member's next request hears so, as a
+// kicked member does (CoView 0.3.0 and before leave on that at once), and the owner knows when
+// they all have.
+func TestRoomClose(t *testing.T) {
+	room := NewRoom("test", true)
+	srv := httptest.NewServer(room.Handler())
+	defer srv.Close()
+	c := &Controller{}
+	call := func(path string, in roomRequest, out any) error { return c.post(srv.URL, path, in, out) }
+	owner := room.AddOwner(Profile{Name: "A"}, "cert-a")
+	var b, d struct{ Token, ID string }
+	call("/join", roomRequest{Passcode: room.Passcode(), Name: "B", Cert: "cert-b"}, &b)
+	call("/join", roomRequest{Passcode: room.Passcode(), Name: "D", Cert: "cert-d"}, &d)
+	if n := room.Untold(); n != 2 {
+		t.Fatalf("untold before closing: %d", n)
+	}
+
+	room.Close()
+	err := call("/state", roomRequest{Token: b.Token}, nil)
+	if re, ok := err.(*roomError); !ok || re.code != http.StatusUnauthorized || re.msg != closedMsg {
+		t.Fatalf("B's poll after closing: %v", err)
+	}
+	if n := room.Untold(); n != 1 {
+		t.Fatalf("untold once B heard: %d", n)
+	}
+	// D was in the voice's request when it heard; the owner's own poll does not count
+	if err := call("/voice", roomRequest{Token: d.Token, Action: "leave"}, nil); err == nil || err.Error() != closedMsg {
+		t.Fatalf("D's voice after closing: %v", err)
+	}
+	call("/state", roomRequest{Token: owner}, nil)
+	if n := room.Untold(); n != 0 {
+		t.Fatalf("untold once all heard: %d", n)
+	}
+	if err := call("/join", roomRequest{Passcode: room.Passcode(), Name: "E", Cert: "cert-e"}, nil); err == nil {
+		t.Fatal("joined a closed room")
+	}
+
+	// A member's CoView goes back to the lobby on its next poll, saying why.
+	room2 := NewRoom("test", true)
+	srv2 := httptest.NewServer(room2.Handler())
+	defer srv2.Close()
+	room2.AddOwner(Profile{Name: "A"}, "cert-a")
+	var m struct{ Token string }
+	if err := c.post(srv2.URL, "/join", roomRequest{Passcode: room2.Passcode(), Name: "B", Cert: "cert-b"}, &m); err != nil {
+		t.Fatal(err)
+	}
+	alerts := make(chan string, 1)
+	member := &Controller{roomURL: srv2.URL, token: m.Token, place: make(chan struct{}, 1), alert: func(msg string) { alerts <- msg }}
+	member.tick()
+	if v := member.State(); !v.InRoom {
+		t.Fatal("not in the room before it closed")
+	}
+	room2.Close()
+	member.tick()
+	if v := member.State(); v.InRoom || v.Status != closedMsg {
+		t.Fatalf("after the room closed: in %v, status %q", v.InRoom, v.Status)
+	}
+	select {
+	case msg := <-alerts:
+		if msg != closedMsg {
+			t.Fatalf("alert %q", msg)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no alert")
+	}
+}
+
+// TestRoomGone: a member whose owner's PC refuses the connection (CoView is not running there)
+// leaves after refusedTimeout, without waiting out memberTimeout.
+func TestRoomGone(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close() // nothing listens there now
+	c := &Controller{roomURL: "http://" + addr, token: "t", lastOK: time.Now(), place: make(chan struct{}, 1)}
+	c.tick()
+	if !c.State().InRoom {
+		t.Fatal("left at the first refusal")
+	}
+	c.mu.Lock()
+	c.lastOK = time.Now().Add(-refusedTimeout - time.Millisecond)
+	c.mu.Unlock()
+	c.tick()
+	if v := c.State(); v.InRoom || !strings.Contains(v.Status, "房间已经关闭") {
+		t.Fatalf("after refusals for %v: in %v, status %q", refusedTimeout, v.InRoom, v.Status)
+	}
+}
+
+// TestRoomInvite: members get the passcode and the owner's addresses while the owner lets them
+// invite, which a room does from the start.
+func TestRoomInvite(t *testing.T) {
+	room := NewRoom("test", true)
+	room.SetAddrs([]string{"192.168.1.20", "100.64.0.3"})
+	srv := httptest.NewServer(room.Handler())
+	defer srv.Close()
+	c := &Controller{}
+	call := func(path string, in roomRequest, out any) error { return c.post(srv.URL, path, in, out) }
+	owner := room.AddOwner(Profile{Name: "A"}, "cert-a")
+	var b struct{ Token string }
+	call("/join", roomRequest{Passcode: room.Passcode(), Name: "B", Cert: "cert-b"}, &b)
+
+	var st RoomState
+	if err := call("/state", roomRequest{Token: b.Token}, &st); err != nil || !st.AllowInvite || st.Invite == nil ||
+		st.Invite.Passcode != room.Passcode() || !slices.Equal(st.Invite.Addrs, []string{"192.168.1.20", "100.64.0.3"}) {
+		t.Fatalf("member's state: %v %+v", err, st)
+	}
+	member := &Controller{roomURL: srv.URL, token: b.Token, place: make(chan struct{}, 1)}
+	member.tick()
+	if v := member.State(); v.Passcode != room.Passcode() || len(v.LocalIPs) != 2 {
+		t.Fatalf("member's view: %q %v", v.Passcode, v.LocalIPs)
+	}
+
+	room.SetAllowInvite(false)
+	st = RoomState{}
+	if err := call("/state", roomRequest{Token: b.Token}, &st); err != nil || st.AllowInvite || st.Invite != nil {
+		t.Fatalf("member's state, invites off: %v %+v", err, st)
+	}
+	member.tick()
+	if v := member.State(); v.Passcode != "" || v.LocalIPs != nil {
+		t.Fatalf("member's view, invites off: %q %v", v.Passcode, v.LocalIPs)
+	}
+	if err := call("/state", roomRequest{Token: owner}, &st); err != nil || st.Invite == nil {
+		t.Fatalf("owner's state, invites off: %v %+v", err, st)
+	}
+}
+
+// TestOwnerAvatar: lobbies around get the owner's avatar without the passcode, and only the owner's.
+func TestOwnerAvatar(t *testing.T) {
+	jpg := func(gray uint8) []byte {
+		var b bytes.Buffer
+		img := image.NewGray(image.Rect(0, 0, avatarSide, avatarSide))
+		for i := range img.Pix {
+			img.Pix[i] = gray
+		}
+		jpeg.Encode(&b, img, nil)
+		return b.Bytes()
+	}
+	room := NewRoom("test", true)
+	srv := httptest.NewServer(room.Handler())
+	defer srv.Close()
+	addr := strings.TrimPrefix(srv.URL, "http://")
+	c := &Controller{}
+	if _, err := c.RoomAvatar(addr, "0123456789abcdef"); err == nil {
+		t.Fatal("an avatar from a room with no owner")
+	}
+	a, b := jpg(40), jpg(200)
+	room.AddOwner(Profile{Name: "A", Avatar: a}, "cert-a")
+	c.post(srv.URL, "/join", roomRequest{Passcode: room.Passcode(), Name: "B", Avatar: b, Cert: "cert-b"}, nil)
+	if h, _ := room.OwnerAvatar(); h != avatarHash(a) {
+		t.Fatalf("beacon's avatar %q", h)
+	}
+	if got, err := c.RoomAvatar(addr, avatarHash(a)); err != nil || !bytes.Equal(got, a) {
+		t.Fatalf("RoomAvatar: %v, %d bytes", err, len(got))
+	}
+	if _, err := c.RoomAvatar(addr, avatarHash(b)); err == nil {
+		t.Fatal("a member's avatar served as the owner's")
+	}
+}
+
 func TestDiscovery(t *testing.T) {
 	conn, err := net.ListenPacket("udp4", "127.0.0.1:47900")
 	if err != nil {
 		t.Skip("room port busy:", err)
 	}
 	defer conn.Close()
-	go serveDiscovery(conn, func() roomBeacon { return roomBeacon{ID: "x", Name: "电影夜", Owner: "A", Members: 2} })
+	go serveDiscovery(conn, func() roomBeacon {
+		return roomBeacon{ID: "x", Name: "电影夜", Owner: "A", Members: 2, Avatar: "0123456789abcdef"}
+	})
 	rooms := discoverRooms(300 * time.Millisecond)
-	if len(rooms) != 1 || rooms[0].Name != "电影夜" || rooms[0].Addr != "127.0.0.1" || rooms[0].Via != "本机" {
+	if len(rooms) != 1 || rooms[0].Name != "电影夜" || rooms[0].Addr != "127.0.0.1" || rooms[0].Via != "本机" || rooms[0].Avatar != "0123456789abcdef" {
 		t.Fatalf("found %+v", rooms)
 	}
 }
@@ -368,5 +531,56 @@ func TestControllerSendChat(t *testing.T) {
 	c.LeaveRoom()
 	if v := c.State(); v.Chat != nil {
 		t.Fatalf("chat kept after leaving: %+v", v.Chat)
+	}
+}
+
+// TestOwnerCloses: the owner closing its room sends everyone back to the lobby within a poll or
+// two, not memberTimeout; and CoView, about to exit, waits only until they heard.
+func TestOwnerCloses(t *testing.T) {
+	newCtrl := func() *Controller {
+		dir := t.TempDir()
+		id, err := loadIdentity(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return NewController(dir, id)
+	}
+	owner, member := newCtrl(), newCtrl()
+	if err := owner.CreateRoom("电影夜", true, "A", ""); err != nil {
+		t.Skip("room port busy:", err)
+	}
+	defer owner.LeaveRoom()
+	if err := member.JoinRoom("127.0.0.1", owner.State().Passcode, "B", ""); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * pollInterval) // both have polled
+	if v := member.State(); !v.InRoom || v.Room == nil || len(v.Room.Members) != 2 {
+		t.Fatalf("member before closing: %+v", v.Room)
+	}
+
+	start := time.Now()
+	owner.LeaveRoom()
+	if owner.State().InRoom {
+		t.Fatal("owner still in its room")
+	}
+	for member.State().InRoom {
+		if time.Since(start) > 3*time.Second {
+			t.Fatal("member still in the room 3 s after it closed")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if took, v := time.Since(start), member.State(); took > 2*pollInterval+500*time.Millisecond || v.Status != closedMsg {
+		t.Fatalf("member left after %v, saying %q", took, v.Status)
+	}
+	owner.WaitClosed()
+	if took := time.Since(start); took > roomCloseWait {
+		t.Fatalf("closing took %v", took)
+	}
+	if rooms := discoverRooms(300 * time.Millisecond); len(rooms) != 0 {
+		t.Fatalf("the closed room is still found: %+v", rooms)
+	}
+	// and the port is free for the next room at once
+	if err := owner.CreateRoom("又一个", true, "A", ""); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -136,27 +136,44 @@ func (u *coviewUI) drawer() {
 			}),
 			s.When(func() bool { return !inRoom() }, s.Shadow(s.BoxShadow{Y: 24, Blur: 64, Spread: -12, Color: cShadowPop})),
 			ui.Animate(slide), s.Enter(s.TranslatePercent(100, 0)), s.Exit(s.TranslatePercent(100, 0))).Children(func() {
-			ui.Row().Style(s.Justify(s.SpaceBetween), s.Padding(14, 12, 6, 16)).Children(func() {
-				ui.Text("设置").Style(h2)
+			ui.Row().Style(s.Height(56), s.NoShrink(true), s.Gap(10), s.Padding(0, 12, 0, 16), s.BorderWidth(0, 0, 1, 0), s.BorderColor(cLine)).Children(func() {
+				toneIcon(icSliders, toneNeutral, 30)
+				ui.Text("设置").Style(s.Grow(1), s.FontSize(17), s.FontWeight(s.Semibold))
 				iconButton(icX, "关闭设置", false).OnClick(func() { u.settings.Set(false) })
 			})
-			ui.ScrollView().Style(s.Grow(1), s.Padding(0, 16, 24, 16)).Children(u.settingsBody)
+			ui.ScrollView().Style(s.Grow(1), s.Padding(4, 16, 28, 16)).Children(u.settingsBody)
 		})
 	})
 }
 
-func groupTitle(text string, first bool) ui.Element {
-	top := float32(22)
-	if first {
-		top = 6
-	}
-	return ui.Row().Style(h3, s.Gap(8), s.Margin(top, 0, 2, 0)).Children(func() { ui.Text(text) })
+// section is a group of settings: its title, with an icon (and extra after it, if any), over a
+// card holding what fn makes, its rows divided by rule.
+func section(ic *ui.SVG, title string, extra func(), fn func()) {
+	sectionTitle(ic, title, extra)
+	settingsCard(fn)
 }
 
-// setRow is one setting: its name, an optional note under it, and its control.
+func sectionTitle(ic *ui.SVG, title string, extra func()) {
+	ui.Row().Style(s.Gap(7), s.Margin(22, 2, 8, 2), s.TextColor(cText3)).Children(func() {
+		icon(ic, 14)
+		ui.Text(title).Style(s.FontSize(12.5), s.FontWeight(s.Semibold))
+		if extra != nil {
+			extra()
+		}
+	})
+}
+
+func settingsCard(fn func()) {
+	ui.Column().Style(s.Background(cSurface), s.BorderWidth(1), s.BorderColor(cLine), s.Radius(12), s.Padding(0, 14)).Children(fn)
+}
+
+// rule divides the rows of a section's card.
+func rule() { ui.Box().Style(s.Height(1), s.NoShrink(true), s.Background(cLine)) }
+
+// setRow is one setting: its name, an optional note under it, and its control beside them.
 func setRow(name, note string, control func()) {
-	ui.Row().Style(s.Justify(s.SpaceBetween), s.Gap(12), s.Padding(9, 0), s.BorderWidth(0, 0, 1, 0), s.BorderColor(cLine)).Children(func() {
-		ui.Column().Style(s.MinWidth(0), s.Shrink(1)).Children(func() {
+	ui.Row().Style(s.Justify(s.SpaceBetween), s.Gap(12), s.Padding(11, 0), s.MinHeight(52)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 			ui.Text(name)
 			if note != "" {
 				ui.Text(note).Style(hint)
@@ -166,8 +183,18 @@ func setRow(name, note string, control func()) {
 	})
 }
 
-func pick(sig *ui.Signal[string], opts []opt, name string) func() {
-	return func() { ui.Select(sig, labels(opts)).Label(name).Style(s.Width(132), s.NoShrink(true), s.FontSize(13)) }
+// pickRow is a setting chosen in a select; its note goes under both, the select leaving little
+// room beside it.
+func pickRow(name, note string, sig *ui.Signal[string], opts []opt) {
+	ui.Column().Style(s.Gap(4), s.Padding(10, 0)).Children(func() {
+		ui.Row().Style(s.Justify(s.SpaceBetween), s.Gap(12)).Children(func() {
+			ui.Text(name).Style(ellips)
+			ui.Select(sig, labels(opts)).Label(name).Style(s.Width(128), s.NoShrink(true), s.FontSize(13))
+		})
+		if note != "" {
+			ui.Text(note).Style(hint)
+		}
+	})
 }
 
 func toggle(sig *ui.Signal[bool], name string) func() {
@@ -175,28 +202,8 @@ func toggle(sig *ui.Signal[bool], name string) func() {
 }
 
 func (u *coviewUI) settingsBody() {
-	groupTitle("外观", true)
-	ui.Segmented(u.theme, "跟随系统", "浅色", "深色").Label("外观").Style(s.Width(s.Fill), s.Margin(8, 0, 0, 0))
-	groupTitle("播放", false)
-	ui.Text("只影响你自己看到的画面，共享者会给每位观众单独编码。观看中修改会自动重新打开画面。").Style(s.FontSize(12.5), s.TextColor(cText3), s.Margin(6, 0, 0, 0))
-	ui.Box().Style(s.Columns(s.Repeat(3, s.Fr(1))), s.Gap(8), s.Margin(14, 0, 0, 0)).Children(func() {
-		for _, p := range presets {
-			on := func() bool {
-				return valueOf(optResolution, u.res.Get()) == p.res && valueOf(optFPS, u.fps.Get()) == p.fps && valueOf(optBitrate, u.bitrate.Get()) == "0"
-			}
-			ui.ButtonBase().Label(p.name).Selected(on).Style(s.Direction(s.Vertical), s.Align(s.Start), s.Gap(2), s.Padding(10), s.Radius(10),
-				s.Background(cSurface), s.BorderWidth(1), s.BorderColor(cLine), s.TextColor(cText), s.Cursor(s.CursorPointer), ui.Animate(press),
-				s.Hover(s.Background(cSurface2)), s.Pressed(s.Scale(.97)),
-				s.Checked(s.BorderColor(cAccent), s.Background(cAccentTint), s.TextColor(cText))).OnClick(func() {
-				u.res.Set(labelOf(optResolution, p.res))
-				u.fps.Set(labelOf(optFPS, p.fps))
-				u.bitrate.Set(labelOf(optBitrate, "0"))
-			}).Children(func() {
-				ui.Text(p.name).Style(s.FontWeight(s.Semibold))
-				ui.Text(p.sub).Style(s.FontSize(11.5), s.TextColor(cText3), s.NoWrap(true))
-			})
-		}
-	})
+	sectionTitle(icPalette, "外观", nil)
+	segmented(u.theme, "外观", "跟随系统", "浅色", "深色")
 	custom := func() bool {
 		for _, p := range presets {
 			if valueOf(optResolution, u.res.Get()) == p.res && valueOf(optFPS, u.fps.Get()) == p.fps && valueOf(optBitrate, u.bitrate.Get()) == "0" {
@@ -205,19 +212,53 @@ func (u *coviewUI) settingsBody() {
 		}
 		return true
 	}
-	groupTitle("画面细项", false).Children(func() { ui.Text("自定义").Style(tag).Hidden(func() bool { return !custom() }) })
-	setRow("分辨率", "", pick(u.res, optResolution, "分辨率"))
-	setRow("帧率", "120 帧要共享者用 120Hz 屏幕", pick(u.fps, optFPS, "帧率"))
-	setRow("码率", "自动会按分辨率和帧率来定", pick(u.bitrate, optBitrate, "码率"))
-	setRow("视频编码", "H.264 最兼容，AV1 要新显卡", pick(u.codec, optCodec, "视频编码"))
-	setRow("解码方式", "花屏或黑屏时试试软件解码", pick(u.decoder, optDecoder, "解码方式"))
-	setRow("垂直同步", "防止画面撕裂，延迟略高", toggle(u.vsync, "垂直同步"))
-	setRow("帧平滑", "画面更顺，延迟略高", toggle(u.framePacing, "帧平滑"))
-	setRow("显示性能信息", "在画面上叠加帧率和延迟", toggle(u.overlay, "显示性能信息"))
-	setRow("观看时不让屏幕休眠", "", toggle(u.awake, "观看时不让屏幕休眠"))
-	groupTitle("独立窗口时", false)
-	setRow("显示方式", "", pick(u.display, optDisplay, "显示方式"))
-	setRow("不在最前面时静音", "", toggle(u.muteBlur, "不在最前面时静音"))
+	sectionTitle(icPlay, "播放", func() { ui.Text("自定义").Style(tag).Hidden(func() bool { return !custom() }) })
+	ui.Text("只影响你自己看到的画面，共享者会给每位观众单独编码。观看中修改会自动重新打开画面。").Style(hint, s.LineHeight(1.5), s.Margin(0, 2, 10, 2))
+	ui.Box().Style(s.Columns(s.Repeat(3, s.Fr(1))), s.Gap(8), s.Margin(0, 0, 10, 0)).Children(func() {
+		for _, p := range presets {
+			on := func() bool {
+				return valueOf(optResolution, u.res.Get()) == p.res && valueOf(optFPS, u.fps.Get()) == p.fps && valueOf(optBitrate, u.bitrate.Get()) == "0"
+			}
+			ui.ButtonBase().Label(p.name).Selected(on).Style(s.Direction(s.Vertical), s.Align(s.Start), s.Gap(3), s.Padding(10, 10, 9, 10), s.Radius(10),
+				s.Background(cSurface), s.BorderWidth(1), s.BorderColor(cLine), s.TextColor(cText), s.Cursor(s.CursorPointer), ui.Animate(press),
+				s.Hover(s.Background(cSurface2)), s.Pressed(s.Scale(.97)),
+				s.Checked(s.BorderColor(cAccent), s.Background(cAccentTint), s.TextColor(cText))).OnClick(func() {
+				u.res.Set(labelOf(optResolution, p.res))
+				u.fps.Set(labelOf(optFPS, p.fps))
+				u.bitrate.Set(labelOf(optBitrate, "0"))
+			}).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween)).Children(func() {
+					ui.Text(p.name).Style(s.FontWeight(s.Semibold))
+					icon(icCheck, 14).Hidden(func() bool { return !on() }).Style(s.TextColor(cAccent))
+				})
+				ui.Text(p.sub).Style(s.FontSize(11.5), s.TextColor(cText3), s.NoWrap(true))
+			})
+		}
+	})
+	settingsCard(func() {
+		pickRow("分辨率", "", u.res, optResolution)
+		rule()
+		pickRow("帧率", "120 帧要共享者用 120Hz 屏幕", u.fps, optFPS)
+		rule()
+		pickRow("码率", "自动会按分辨率和帧率来定", u.bitrate, optBitrate)
+		rule()
+		pickRow("视频编码", "H.264 最兼容，AV1 要新显卡", u.codec, optCodec)
+		rule()
+		pickRow("解码方式", "花屏或黑屏时试试软件解码", u.decoder, optDecoder)
+		rule()
+		setRow("垂直同步", "防止画面撕裂，延迟略高", toggle(u.vsync, "垂直同步"))
+		rule()
+		setRow("帧平滑", "画面更顺，延迟略高", toggle(u.framePacing, "帧平滑"))
+		rule()
+		setRow("显示性能信息", "在画面上叠加帧率和延迟", toggle(u.overlay, "显示性能信息"))
+		rule()
+		setRow("观看时不让屏幕休眠", "", toggle(u.awake, "观看时不让屏幕休眠"))
+	})
+	section(icPopout, "独立窗口时", nil, func() {
+		pickRow("显示方式", "", u.display, optDisplay)
+		rule()
+		setRow("不在最前面时静音", "", toggle(u.muteBlur, "不在最前面时静音"))
+	})
 	u.voiceSettingsBody()
 	u.aboutRows()
 }
@@ -249,30 +290,25 @@ func (u *coviewUI) pickerDialog() {
 			u.picker.Set(false)
 		}
 	})
-	ui.Dialog(u.picker, func(panel ui.Element) {
-		panel.Label("选择要共享的窗口").Style(s.Width(func() s.Length { return s.Px(min(560, u.c.Size().Get().Width-48)) }), s.MaxWidth(560),
-			s.MaxHeight(func() s.Length { return s.Px(min(640, u.c.Size().Get().Height-64)) }), s.Padding(0), s.Gap(0), s.Radius(16), s.Background(cSurface))
-		ui.Row().Style(s.Align(s.Start), s.Gap(12), s.Padding(20, 16, 12, 20)).Children(func() {
-			ui.Column().Style(s.Grow(1)).Children(func() {
-				ui.Text(func() string {
-					if u.switchTo.Get() {
-						return "换一个窗口"
-					}
-					return "选择要共享的窗口"
-				}).Style(s.FontSize(17), s.FontWeight(s.Semibold))
-				ui.Text("游戏请用窗口化或无边框模式；受版权保护的视频会是黑屏。").Style(s.Margin(4, 0, 0, 0), muted)
-			})
-			iconButton(icX, "关闭", false).OnClick(func() { u.picker.Set(false) })
-		})
-		ui.ScrollView().Style(s.Grow(1), s.Shrink(1), s.Padding(4, 10)).Children(func() {
+	u.modal(u.picker, "选择要共享的窗口", 560, func(panel ui.Element) {
+		panel.Style(s.MaxHeight(func() s.Length { return s.Px(min(640, u.c.Size().Get().Height-64)) }))
+		dialogHead(icCast, toneNeutral, func() string {
+			if u.switchTo.Get() {
+				return "换一个窗口"
+			}
+			return "选择要共享的窗口"
+		}, "游戏请用窗口化或无边框模式；受版权保护的视频会是黑屏。", func() { u.picker.Set(false) })
+		ui.ScrollView().Style(s.Grow(1), s.Shrink(1), s.MinHeight(0), s.Padding(10, 10, 0, 10)).Children(func() {
 			ui.Show(func() bool { return len(u.windows.Get()) == 0 }, func() {
-				ui.Text("没找到可以共享的窗口。先把游戏或播放器打开，再点刷新列表。").Style(muted, s.Padding(16, 10))
+				ui.Column().Style(s.Align(s.Center), s.Gap(10), s.Padding(28, 24), s.TextAlign(s.Center)).Children(func() {
+					toneIcon(icMonitor, toneNeutral, 44)
+					ui.Text("没找到可以共享的窗口").Style(s.FontWeight(s.Medium))
+					ui.Text("先把游戏或播放器打开，再点刷新列表。").Style(muted)
+				})
 			})
 			ui.For(u.windows, func(w Window) int64 { return w.HWND }, u.windowRow)
 		})
-		ui.Row().Style(s.Gap(8), s.Padding(12, 16, 16, 16), s.BorderWidth(1, 0, 0, 0), s.BorderColor(cLine)).Children(func() {
-			button("刷新列表", icRefresh, btnGhost).OnClick(u.loadWindows)
-			ui.Spacer()
+		dialogFoot(func() { button("刷新列表", icRefresh, btnGhost).OnClick(u.loadWindows) }, func() {
 			button("取消", nil, btn).OnClick(func() { u.picker.Set(false) })
 		})
 	})
@@ -322,13 +358,22 @@ func (u *coviewUI) windowRow(w Window) {
 
 // kickDialog asks before removing a member: a removed member cannot use the passcode again.
 func (u *coviewUI) kickDialog() {
-	ui.DialogFor(u.kick, func(m Member, panel ui.Element) {
-		panel.Label("移出房间").Style(s.Width(360), s.Gap(8), s.Padding(20), s.Radius(16), s.Background(cSurface))
-		ui.Text("把 "+m.Name+" 移出房间？").Style(s.FontSize(17), s.FontWeight(s.Semibold))
-		ui.Text("移出后 TA 不能再用口令加入。").Style(muted)
-		ui.Row().Style(s.Gap(8), s.Justify(s.End), s.Margin(12, 0, 0, 0)).Children(func() {
+	modalFor(u, u.kick, "移出房间", 400, func(m Member, _ ui.Element) {
+		dialogHead(icKick, toneDanger, "把 "+m.Name+" 移出房间？", "移出后 TA 会回到首页，也不能再用这个口令加入。", nil)
+		dialogBody(func() {
+			ui.Row().Style(s.Gap(10), s.Padding(8, 10), s.Radius(10), s.Background(cSurface2)).Children(func() {
+				avatar(func() string { return m.Name }, 28, u.pic(func() string { return m.Avatar }))
+				ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+					ui.Text(m.Name).Style(ellips, s.FontWeight(s.Medium))
+					if m.Bio != "" {
+						ui.Text(m.Bio).Style(ellips, s.FontSize(12), s.TextColor(cText3))
+					}
+				})
+			})
+		})
+		dialogFoot(nil, func() {
 			button("取消", nil, btn).OnClick(func() { u.kick.Set(Member{}) }).AutoFocus()
-			button("移出", nil, btnDanger).OnClick(func() {
+			button("移出", nil, btnDangerSolid).OnClick(func() {
 				u.kick.Set(Member{})
 				u.act(func() error { return u.ctrl.Kick(m.ID) })
 			})

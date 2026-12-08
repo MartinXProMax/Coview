@@ -160,6 +160,35 @@ var (
 	icHourglass  = lucide(`<path d="M5 22h14"/><path d="M5 2h14"/><path d="M17 22v-4.17a2 2 0 0 0-.59-1.42L12 12l-4.41 4.41A2 2 0 0 0 7 17.83V22"/><path d="M7 2v4.17a2 2 0 0 0 .59 1.42L12 12l4.41-4.41A2 2 0 0 0 17 6.17V2"/>`)
 )
 
+var (
+	icPalette = lucide(`<circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/>`)
+	icPlay    = lucide(`<path d="M10 7.75a.75.75 0 0 1 1.142-.638l3.664 2.249a.75.75 0 0 1 0 1.278l-3.664 2.25a.75.75 0 0 1-1.142-.64z"/><path d="M12 17v4"/><path d="M8 21h8"/><rect x="2" y="3" width="20" height="14" rx="2"/>`)
+	icInfo    = lucide(`<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>`)
+)
+
+// Segments of the house segmented control: the chosen one raised on the track.
+var (
+	cSegOn  = s.LightDark(s.Hex("#ffffff"), s.Hex("#2b2e36"))
+	segment = s.Of(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center), s.Padding(0, 10), s.Radius(7),
+		s.FontSize(13.5), s.TextColor(cText2), s.Cursor(s.CursorPointer), ui.Animate(quick),
+		s.Hover(s.TextColor(cText)),
+		s.Checked(s.Background(cSegOn), s.TextColor(cText), s.FontWeight(s.Medium),
+			s.Shadow(s.BoxShadow{Y: 1, Blur: 3, Color: s.LightDark(s.RGBA(16, 18, 27, .14), s.RGBA(0, 0, 0, .4))})))
+)
+
+// segmented is the house segmented control, as the drafts' 外观: a track the width of its parent,
+// shared equally by labels, the chosen one raised on it.
+func segmented(sel *ui.Signal[int], name string, labels ...string) ui.Element {
+	sg := ui.SegmentedBase(sel)
+	sg.Group.Label(name).Style(s.Direction(s.Horizontal), s.Align(s.Stretch), s.Width(s.Fill), s.Height(36), s.NoShrink(true), s.Padding(3), s.Gap(2),
+		s.Radius(10), s.Background(cSurface2), s.BorderWidth(1), s.BorderColor(cLine)).Children(func() {
+		for _, l := range labels {
+			sg.Segment().Label(l).Style(segment).Children(func() { ui.Text(l).Style(ellips) })
+		}
+	})
+	return sg.Group
+}
+
 // icon is an SVG icon of size DIPs.
 func icon(svg *ui.SVG, size float32) ui.Element {
 	return ui.Icon(svg).Style(s.Width(size), s.Height(size))

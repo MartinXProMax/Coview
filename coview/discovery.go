@@ -18,6 +18,9 @@ type roomBeacon struct {
 	Name    string `json:"name"`
 	Owner   string `json:"owner"`
 	Members int    `json:"members"`
+	// Avatar is the hash of the owner's avatar, which GET /owner-avatar serves; "" for none, or
+	// from CoView 0.3.0 and before.
+	Avatar string `json:"avatar,omitempty"`
 }
 
 // FoundRoom is one room the lobby can offer to join.

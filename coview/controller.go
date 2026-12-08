@@ -30,6 +30,14 @@ const sunshineHTTP = "127.0.0.1:47989"
 // pollInterval is how often members poll the room (and their heartbeat), so how fast viewers notice a share.
 const pollInterval = 500 * time.Millisecond
 
+// roomCloseWait is how long a closing room waits for every member to hear it closed (they poll
+// every pollInterval) before it stops answering.
+const roomCloseWait = 2 * time.Second
+
+// refusedTimeout: a room whose PC refuses the connection is gone (nothing listens on RoomPort
+// while CoView is not running), so a member leaves after this long rather than memberTimeout.
+const refusedTimeout = 1500 * time.Millisecond
+
 // Window is a shareable top-level window.
 type Window struct {
 	HWND  int64  `json:"hwnd"`
@@ -43,8 +51,8 @@ type Window struct {
 type View struct {
 	InRoom      bool          `json:"inRoom"`
 	IsOwner     bool          `json:"isOwner"`
-	Passcode    string        `json:"passcode"` // owner only
-	LocalIPs    []string      `json:"localIps"` // owner only: addresses members can type to join
+	Passcode    string        `json:"passcode"` // the owner's, and members' while the owner lets them invite
+	LocalIPs    []string      `json:"localIps"` // likewise: the owner's addresses friends can type to join
 	Room        *RoomState    `json:"room"`
 	Sharing     bool          `json:"sharing"`     // this CoView is the sharer
 	ShareNote   string        `json:"shareNote"`   // sharer only: a problem with the shared window
@@ -84,6 +92,7 @@ type Controller struct {
 	room     *Room // set while we own the room
 	server   *http.Server
 	disco    net.PacketConn // answers room discovery while we own the room
+	closed   chan struct{}  // closes once the room we closed last let its members hear it; nil before
 	roomURL  string
 	roomHost string // replaces loopback addresses of members on the owner's machine
 	token    string
@@ -168,9 +177,13 @@ func (c *Controller) State() View {
 	case c.viewer.failed():
 		v.ViewerNote = explainViewer(c.viewer.why())
 	}
-	if c.room != nil {
+	switch {
+	case c.room != nil:
 		v.Passcode = c.room.Passcode()
 		v.LocalIPs = localIPs()
+		c.room.SetAddrs(v.LocalIPs) // what members inviting friends hand out
+	case c.state != nil && c.state.Invite != nil:
+		v.Passcode, v.LocalIPs = c.state.Invite.Passcode, c.state.Invite.Addrs
 	}
 	return v
 }
@@ -179,6 +192,7 @@ func (c *Controller) State() View {
 // from the lobby's profile card.
 func (c *Controller) CreateRoom(name string, allowAll bool, nick, bio string) error {
 	c.openFirewall()
+	c.WaitClosed() // the room closed last holds the port until its members heard
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.token != "" {
@@ -189,6 +203,7 @@ func (c *Controller) CreateRoom(name string, allowAll bool, nick, bio string) er
 		return fmt.Errorf("无法开启房间端口 %d（是否已经开了一个房间？）: %w", RoomPort, err)
 	}
 	room := NewRoom(name, allowAll)
+	room.SetAddrs(localIPs())
 	c.server = &http.Server{Handler: room.Handler(), ReadHeaderTimeout: 5 * time.Second}
 	go c.server.Serve(ln)
 	me := c.profile(nick, bio)
@@ -196,7 +211,8 @@ func (c *Controller) CreateRoom(name string, allowAll bool, nick, bio string) er
 	if c.disco, err = net.ListenPacket("udp4", ":"+strconv.Itoa(RoomPort)); err == nil {
 		go serveDiscovery(c.disco, func() roomBeacon {
 			name, members := room.Size()
-			return roomBeacon{ID: c.id.UUID(), Name: name, Owner: me.Name, Members: members}
+			avatar, _ := room.OwnerAvatar()
+			return roomBeacon{ID: c.id.UUID(), Name: name, Owner: me.Name, Members: members, Avatar: avatar}
 		})
 	}
 	// Voice too is a convenience: without its port the room has none, and says so to members.
@@ -351,6 +367,33 @@ func (c *Controller) Avatar(hash string) ([]byte, error) {
 	return b, nil
 }
 
+// RoomAvatar gets the avatar of a room's owner, as the lobby lists the room: from the owner's
+// CoView at addr (an IP, on RoomPort unless it says), which serves it to anyone, as discovery
+// tells anyone the owner's name.
+func (c *Controller) RoomAvatar(addr, hash string) ([]byte, error) {
+	if _, _, err := net.SplitHostPort(addr); err != nil {
+		addr = net.JoinHostPort(addr, strconv.Itoa(RoomPort))
+	}
+	resp, err := c.httpClient.Get("http://" + addr + "/owner-avatar")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("房主的头像没拿到（%d）", resp.StatusCode)
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxAvatarBytes+1))
+	switch {
+	case err != nil:
+		return nil, err
+	case len(b) > maxAvatarBytes:
+		return nil, errors.New("头像太大")
+	case avatarHash(b) != hash:
+		return nil, errors.New("头像和它的哈希对不上")
+	}
+	return b, nil
+}
+
 // savedPrefs is what CoView remembers, for the window to start from.
 func (c *Controller) savedPrefs() Prefs {
 	c.mu.Lock()
@@ -387,13 +430,25 @@ func (c *Controller) joined(token, addr string) {
 	c.gen++
 }
 
+// LeaveRoom leaves the room, or, for its owner, closes it: see closeRoom. Before CoView exits,
+// WaitClosed lets the members hear it.
 func (c *Controller) LeaveRoom() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.token != "" {
+	if c.token != "" && c.room == nil {
 		c.post(c.roomURL, "/leave", roomRequest{Token: c.token}, nil)
 	}
 	c.leave("")
+}
+
+// WaitClosed waits until the members of the room we closed heard it, roomCloseWait at most.
+func (c *Controller) WaitClosed() {
+	c.mu.Lock()
+	done := c.closed
+	c.mu.Unlock()
+	if done != nil {
+		<-done
+	}
 }
 
 // leave drops local membership and stops everything. Call with c.mu held.
@@ -401,11 +456,8 @@ func (c *Controller) leave(status string) {
 	c.host.kill()
 	c.viewer.kill()
 	c.host, c.viewer, c.viewerSeq, c.trusted = nil, nil, 0, ""
-	if c.server != nil {
-		c.server.Shutdown(context.Background())
-	}
-	if c.disco != nil {
-		c.disco.Close()
+	if c.room != nil {
+		c.closeRoom()
 	}
 	c.room, c.server, c.disco, c.token, c.state, c.status, c.chat = nil, nil, nil, "", nil, status, nil
 	// Closing waits for their goroutines, which may wait for c.mu
@@ -417,6 +469,33 @@ func (c *Controller) leave(status string) {
 	}
 	c.voice, c.sfu, c.voiceErr = nil, nil, ""
 	c.gen++
+}
+
+// closeRoom closes the room we own. Lobbies stop listing it at once; members hear it on their
+// next poll and go back to theirs, instead of noticing the owner gone after memberTimeout. The
+// room answers until they all have (or roomCloseWait), in the background. Call with c.mu held.
+func (c *Controller) closeRoom() {
+	room, server := c.room, c.server
+	room.Close()
+	if c.disco != nil {
+		c.disco.Close()
+	}
+	done := make(chan struct{})
+	c.closed = done
+	go func() {
+		defer close(done)
+		for end := time.Now().Add(roomCloseWait); room.Untold() > 0 && time.Now().Before(end); {
+			time.Sleep(50 * time.Millisecond)
+		}
+		if server == nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if server.Shutdown(ctx) != nil {
+			server.Close()
+		}
+	}()
 }
 
 // JoinVoice turns on our microphone and speakers and joins the room's voice. Opening the
@@ -638,17 +717,21 @@ func (c *Controller) SendChat(text string) error {
 // ListWindows lists the windows the user can share.
 func (c *Controller) ListWindows() []Window { return listWindows() }
 
-// closeWarning says what closing CoView would end for others, or "" if nothing.
-func (c *Controller) closeWarning() string {
+// closeWarning says what closing CoView would end for others, or nil if nothing.
+func (c *Controller) closeWarning() *closeAsk {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch {
 	case c.room != nil:
-		return "你是房主，关闭 CoView 会解散房间，所有人都会断开。"
+		return &closeAsk{"关闭 CoView 会解散房间", "你是房主。关闭后房间就没有了，房间里的人会马上回到首页。", "解散房间并关闭"}
 	case c.host.running():
-		return "你正在共享，关闭 CoView 会停止共享，大家都看不到了。"
+		what := "你正在共享"
+		if st := c.state; st != nil && st.Share != nil && st.Share.Title != "" {
+			what += "「" + st.Share.Title + "」"
+		}
+		return &closeAsk{"关闭 CoView 会停止共享", what + "，关闭后大家就看不到画面了。", "停止共享并关闭"}
 	}
-	return ""
+	return nil
 }
 
 // FindRooms lists open rooms on the LAN, the tailnet and this PC.
@@ -761,6 +844,15 @@ func (c *Controller) SetAllowAll(v bool) {
 	defer c.mu.Unlock()
 	if c.room != nil {
 		c.room.SetAllowAll(v)
+	}
+}
+
+// SetAllowInvite lets the members of our room invite friends, or not (owner only).
+func (c *Controller) SetAllowInvite(v bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.room != nil {
+		c.room.SetAllowInvite(v)
 	}
 }
 
@@ -948,11 +1040,17 @@ func (c *Controller) tick() {
 	}
 	var re *roomError
 	if errors.As(err, &re) && re.code == http.StatusUnauthorized {
-		c.leave(re.msg) // kicked, or dropped after a long outage: no point retrying
+		c.leave(re.msg) // kicked, the room closed, or dropped after a long outage: no point retrying
+		if c.alert != nil {
+			go c.alert(re.msg)
+		}
 		return
 	}
 	if err != nil {
-		if time.Since(c.lastOK) > memberTimeout {
+		switch gone := time.Since(c.lastOK); {
+		case errors.Is(err, errRefused) && gone > refusedTimeout:
+			c.leave("房间已经关闭：房主的 CoView 不在了。")
+		case gone > memberTimeout:
 			c.leave("和房间断开了：" + err.Error())
 		}
 		return
@@ -1074,6 +1172,15 @@ type roomError struct {
 
 func (e *roomError) Error() string { return e.msg }
 
+// dialError is not reaching the room service: explainDial's words for err.
+type dialError struct {
+	msg string
+	err error
+}
+
+func (e *dialError) Error() string { return e.msg }
+func (e *dialError) Unwrap() error { return e.err }
+
 // post sends a room request and decodes the JSON answer into out (if not nil).
 func (c *Controller) post(base, path string, in roomRequest, out any) error {
 	body, _ := json.Marshal(in)
@@ -1083,7 +1190,7 @@ func (c *Controller) post(base, path string, in roomRequest, out any) error {
 		if h, _, err := net.SplitHostPort(host); err == nil {
 			host = h
 		}
-		return errors.New(explainDial(host, err))
+		return &dialError{explainDial(host, err), err}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

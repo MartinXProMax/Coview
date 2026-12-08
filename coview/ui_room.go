@@ -316,8 +316,9 @@ func (u *coviewUI) controls() {
 	})
 }
 
-// side: the invite (owner only) and who is in the room, then the chat, which takes the height
-// left; the members scroll once they would leave the chat less than its least.
+// side: the invite (the owner's, and members' while the owner lets them invite) and who is in the
+// room, then the chat, which takes the height left; the members scroll once they would leave the
+// chat less than its least.
 func (u *coviewUI) side(stacked func() bool) {
 	ui.Column().Hidden(func() bool { return u.focus.Get() || u.full.Get() }).Style(s.Background(cBg1), s.Dynamic(func() s.Attr {
 		if stacked() {
@@ -328,6 +329,7 @@ func (u *coviewUI) side(stacked func() bool) {
 		ui.Column().Style(s.Gap(20), s.Padding(16, 16, 12, 16), s.MinHeight(0), s.When(func() bool { return !stacked() }, s.Shrink(1), s.Overflow(s.Scroll))).Children(func() {
 			u.versionNotice()
 			ui.Show(func() bool { return u.v.Get().IsOwner }, u.invite)
+			ui.Show(func() bool { v := u.v.Get(); return !v.IsOwner && v.Passcode != "" }, u.invite) // a member's, folded at first
 			u.voiceBar()
 			ui.Column().Children(func() {
 				ui.Row().Style(h3, s.Gap(6), s.Margin(0, 0, 8, 0)).Children(func() {
@@ -346,14 +348,20 @@ func (u *coviewUI) side(stacked func() bool) {
 	})
 }
 
-// invite: the passcode and addresses, and one button copying both; it folds away once friends are in.
+// invite: the passcode and addresses, and one button copying both; it folds away once friends are
+// in. The owner's has who may share and invite too, and stays as the owner left it; a member's
+// starts folded, leaving the chat its room.
 func (u *coviewUI) invite() {
-	co := ui.CollapsibleBase(u.inviteOpen)
+	open := u.inviteOpen
+	if !u.v.Peek().IsOwner {
+		open = ui.NewSignal(false)
+	}
+	co := ui.CollapsibleBase(open)
 	co.Trigger.Label("邀请朋友").Style(s.Justify(s.SpaceBetween), s.Padding(4, 6), s.Margin(-4, -6, 4, -6), s.Radius(6), s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(cSurface2))).Children(func() {
 		ui.Text("邀请朋友").Style(h3)
 		icon(icChevron, 14).Style(s.TextColor(cText3), ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 200 * time.Millisecond, Ease: easeUI}}),
-			s.When(u.inviteOpen, s.Rotate(180)))
+			s.When(open, s.Rotate(180)))
 	})
 	co.Panel(func(ui.Element) {
 		ui.Column().Style(s.Gap(12), s.Padding(14), s.Radius(12), s.Background(cSurface), s.BorderWidth(1), s.BorderColor(cLine)).Children(func() {
@@ -391,20 +399,32 @@ func (u *coviewUI) invite() {
 				u.copied.Set(true)
 				u.c.After(2*time.Second, func() { u.copied.Set(false) })
 			})
-			allow := ui.NewSignal(false)
-			ui.Watch(func() bool { return u.v.Get().Room != nil && u.v.Get().Room.AllowAll }, func(v, _ bool) { allow.Set(v) })
-			ui.Watch(allow.Get, func(v, _ bool) {
-				if r := u.v.Peek().Room; r != nil && r.AllowAll != v {
-					u.do(func() { u.ctrl.SetAllowAll(v) })
-				}
-			})
-			ui.Row().Style(s.Justify(s.SpaceBetween), s.Gap(12)).Children(func() {
-				ui.Text("允许所有成员共享")
-				ui.Switch(allow, "").Label("允许所有成员共享")
+			ui.Show(func() bool { return u.v.Get().IsOwner }, func() {
+				u.roomSwitch("允许所有成员共享", func(r *RoomState) bool { return r.AllowAll }, u.ctrl.SetAllowAll)
+				u.roomSwitch("允许成员邀请朋友", func(r *RoomState) bool { return r.AllowInvite }, u.ctrl.SetAllowInvite)
+			}, func() {
+				ui.Text("房主允许大家邀请，复制后发给朋友就行。").Style(hint)
 			})
 		})
 	})
-	ui.Watch(u.inviteOpen.Get, func(open, _ bool) { go u.ctrl.setPref(func(p *Prefs) { p.InviteShut = !open }) })
+	if open == u.inviteOpen {
+		ui.Watch(u.inviteOpen.Get, func(open, _ bool) { go u.ctrl.setPref(func(p *Prefs) { p.InviteShut = !open }) })
+	}
+}
+
+// roomSwitch is one of the owner's room settings: on as the room has it, and set by a flip.
+func (u *coviewUI) roomSwitch(name string, get func(*RoomState) bool, set func(bool)) {
+	on := ui.NewSignal(false)
+	ui.Watch(func() bool { r := u.v.Get().Room; return r != nil && get(r) }, func(v, _ bool) { on.Set(v) })
+	ui.Watch(on.Get, func(v, _ bool) {
+		if r := u.v.Peek().Room; r != nil && get(r) != v {
+			u.do(func() { set(v) })
+		}
+	})
+	ui.Row().Style(s.Justify(s.SpaceBetween), s.Gap(12)).Children(func() {
+		ui.Text(name)
+		ui.Switch(on, "").Label(name)
+	})
 }
 
 func (u *coviewUI) members() {

@@ -98,6 +98,7 @@ func (u *coviewUI) installUpdate() {
 	u.updateMsg.Set("")
 	go func() {
 		u.ctrl.LeaveRoom() // stops Sunshine and Moonlight, and waits for them to exit
+		u.ctrl.WaitClosed()
 		err := up.Install(context.Background(), func(done, total int64) {
 			if total > 0 {
 				u.c.Post(func() { u.progress.Set(float64(done) / float64(total)) })
@@ -212,38 +213,40 @@ func (u *coviewUI) updatePill(small func() bool) {
 }
 
 func (u *coviewUI) updateDialog() {
-	ui.Dialog(u.updateOn, func(panel ui.Element) {
+	u.modal(u.updateOn, "更新 CoView", 480, func(ui.Element) {
 		up := u.update.Peek()
 		if up == nil {
 			return
 		}
-		panel.Label("更新 CoView").Style(s.Width(func() s.Length { return s.Px(min(460, u.c.Size().Get().Width-48)) }), s.Gap(10), s.Padding(20), s.Radius(16), s.Background(cSurface))
-		ui.Text("CoView "+up.Version+" 可以更新了").Style(s.FontSize(17), s.FontWeight(s.Semibold))
-		ui.Text("你现在用的是 " + appVersion() + "。更新后会自动重新打开。").Style(muted)
-		if up.Notes != "" {
-			ui.ScrollView().Style(s.MaxHeight(240), s.Padding(12, 14), s.Radius(10), s.Background(cSurface2), s.FontSize(13)).Children(func() {
-				markdown.View(up.Notes, nil)
+		dialogHead(icDownload, toneAccent, "CoView "+up.Version+" 可以更新了", "你现在用的是 "+appVersion()+"，更新后会自动重新打开。", nil)
+		dialogBody(func() {
+			if up.Notes != "" {
+				ui.ScrollView().Style(s.MaxHeight(240), s.Padding(10, 14), s.Radius(10), s.Background(cSurface2), s.BorderWidth(1), s.BorderColor(cLine), s.FontSize(13)).Children(func() {
+					markdown.View(up.Notes, nil)
+				})
+			}
+			ui.Show(func() bool { return u.v.Get().InRoom && !u.installing.Get() }, func() {
+				callout(icAlert, cWarnTint, cWarnText, cWarnLine, "更新前会先离开房间，正在进行的共享和观看会停止。")
 			})
-		}
-		ui.Show(func() bool { return u.v.Get().InRoom && !u.installing.Get() }, func() {
-			ui.Text("更新前会先离开房间，正在进行的共享和观看会停止。").Style(s.FontSize(13), s.TextColor(cWarnText))
+			ui.Show(u.installing, func() {
+				ui.Column().Style(s.Gap(6)).Children(func() {
+					ui.ProgressBar(u.progress.Get).Label("下载更新").Style(s.Height(6), s.Radius(3))
+					ui.Text(func() string {
+						if p := u.progress.Get(); p >= 0 {
+							return "正在下载… " + itoa(int(p*100)) + "%"
+						}
+						return "正在停止共享和观看…"
+					}).Style(hint)
+				})
+			})
+			ui.Show(func() bool { return u.updateMsg.Get() != "" }, func() {
+				callout(icAlert, cDangerTint, cDanger, cDangerLine, u.updateMsg.Get)
+			})
 		})
-		ui.Show(u.installing, func() {
-			ui.ProgressBar(u.progress.Get).Label("下载更新").Style(s.Height(6), s.Radius(3), s.Margin(4, 0, 0, 0))
-			ui.Text(func() string {
-				if p := u.progress.Get(); p >= 0 {
-					return "正在下载… " + itoa(int(p*100)) + "%"
-				}
-				return "正在停止共享和观看…"
-			}).Style(hint)
-		})
-		ui.Show(func() bool { return u.updateMsg.Get() != "" }, func() {
-			ui.Text(u.updateMsg.Get).Style(s.FontSize(13), s.TextColor(cDanger))
-		})
-		ui.Row().Style(s.Gap(8), s.Justify(s.End), s.Margin(6, 0, 0, 0)).Children(func() {
+		dialogFoot(nil, func() {
 			button("以后再说", nil, btn).Hidden(u.installing).OnClick(func() { u.updateOn.Set(false) })
 			ui.Show(func() bool { return u.denied.Get() && !u.installing.Get() }, func() {
-				button("下载安装包", nil, btn).OnClick(func() { go mygo.Shell.OpenExternal(releasesURL) })
+				button("下载安装包", icDownload, btn).OnClick(func() { go mygo.Shell.OpenExternal(releasesURL) })
 			})
 			button(func() string {
 				if u.v.Get().InRoom {
@@ -255,12 +258,28 @@ func (u *coviewUI) updateDialog() {
 	})
 }
 
+// callout is a line of note in a box of its color, as a dialog's warning: text is a string or a func() string.
+func callout[T ui.StringValue](ic *ui.SVG, bg, fg, line s.Color, text T) {
+	ui.Row().Style(s.Align(s.Start), s.Gap(8), s.Padding(9, 12), s.Radius(10), s.FontSize(13), s.Background(bg), s.TextColor(fg),
+		s.BorderWidth(1), s.BorderColor(line)).Children(func() {
+		icon(ic, 16).Style(s.Margin(1, 0, 0, 0))
+		ui.Text(text).Style(s.Grow(1), s.MinWidth(0))
+	})
+}
+
 // aboutRows are 设置's 关于: the version, and checking for a newer one.
 func (u *coviewUI) aboutRows() {
-	groupTitle("关于", false)
-	ui.Row().Style(s.Justify(s.SpaceBetween), s.Gap(12), s.Padding(9, 0), s.BorderWidth(0, 0, 1, 0), s.BorderColor(cLine)).Children(func() {
-		ui.Column().Style(s.MinWidth(0), s.Shrink(1)).Children(func() {
-			ui.Text("CoView " + appVersion())
+	section(icInfo, "关于", nil, func() {
+		u.aboutBody()
+	})
+}
+
+func (u *coviewUI) aboutBody() {
+	ui.Row().Style(s.Gap(12), s.Padding(12, 0)).Children(func() {
+		ui.Box().Style(s.Width(36), s.Height(36), s.NoShrink(true), s.Radius(10), s.Align(s.Center), s.Justify(s.Center),
+			s.Background(cSurface2), s.BorderWidth(1), s.BorderColor(cLine)).Children(func() { brand(22) })
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+			ui.Text("CoView " + appVersion()).Style(s.FontWeight(s.Medium))
 			ui.Text(func() string {
 				switch {
 				case u.checking.Get():
@@ -283,9 +302,10 @@ func (u *coviewUI) aboutRows() {
 			})
 		})
 	})
+	rule()
 	// GPL-3.0's "Appropriate Legal Notices": the license, no warranty, and where the source is.
-	ui.Row().Style(s.Justify(s.SpaceBetween), s.Gap(12), s.Padding(9, 0)).Children(func() {
-		ui.Text("CoView 是自由软件，以 GPL-3.0 发布，不提供任何担保。共享端改自 Sunshine，观看端改自 Moonlight。").Style(hint, s.MinWidth(0), s.Shrink(1))
+	ui.Row().Style(s.Justify(s.SpaceBetween), s.Gap(12), s.Padding(12, 0)).Children(func() {
+		ui.Text("CoView 是自由软件，以 GPL-3.0 发布，不提供任何担保。共享端改自 Sunshine，观看端改自 Moonlight。").Style(hint, s.LineHeight(1.5), s.MinWidth(0), s.Shrink(1))
 		button("源代码", nil, btn, s.Height(32), s.FontSize(13), s.NoShrink(true)).OnClick(func() { go mygo.Shell.OpenExternal(sourceURL) })
 	})
 }
