@@ -48,6 +48,11 @@ type coviewUI struct {
 	ph         *ui.Memo[phase]
 	stage      ui.Element
 	lastStage  [4]float32
+	ctlBar     ui.Element // the controls under the picture, whose tooltips reach up over it (tipLane)
+
+	ov      *overlayState // bullet comments and the pen (ui_overlay.go)
+	savedOv savedOverlay  // as last saved
+	hot     hotkeys       // the global ones, while we share
 
 	settingsUI
 	updateUI
@@ -79,6 +84,7 @@ func (u *coviewUI) view() {
 	u.initProfile(p)
 	u.initChat()
 	u.initVoice()
+	u.initOverlay(p)
 
 	u.poll()
 	u.scan()
@@ -278,7 +284,8 @@ func (u *coviewUI) toast() {
 	})
 }
 
-// shortcuts while watching: F full screen, M mute, ↑↓ volume; Esc leaves full screen, then settings.
+// shortcuts while watching: F full screen, M mute, ↑↓ volume, D bullet comments, P the pen; Esc
+// leaves the pen, then full screen, then settings.
 func (u *coviewUI) shortcuts() {
 	watching := func() bool { return u.ph.Peek().Controls && !u.c.FocusTakesText() }
 	ui.Shortcut(0, ui.KeyF, func() {
@@ -302,6 +309,16 @@ func (u *coviewUI) shortcuts() {
 			}
 		})
 	}
+	ui.Shortcut(0, ui.KeyD, func() {
+		if watching() && u.ph.Peek().Playing {
+			u.ov.danmakuOn.Update(func(b bool) bool { return !b })
+		}
+	})
+	ui.Shortcut(0, ui.KeyP, func() {
+		if watching() && u.canDraw() {
+			u.ov.penOn.Update(func(b bool) bool { return !b })
+		}
+	})
 	// the microphone in the voice: a combination, since typing in the chat must not toggle it
 	ui.Shortcut(ui.Ctrl|ui.Shift, ui.KeyM, func() {
 		if u.v.Peek().Voice.On {
@@ -310,6 +327,8 @@ func (u *coviewUI) shortcuts() {
 	})
 	ui.Shortcut(0, ui.KeyEscape, func() {
 		switch {
+		case u.ov.penOn.Peek():
+			u.ov.penOn.Set(false)
 		case u.full.Peek():
 			u.setFull(false)
 		case u.settings.Peek():
@@ -366,12 +385,31 @@ func (u *coviewUI) reportStage() {
 		u.settings.Peek() && (u.focus.Peek() || u.c.Size().Peek().Width < 900)
 	if u.v.Peek().InRoom && u.ph.Peek().Embedded && !covered {
 		b := u.stage.LayoutBounds()
-		r = [4]float32{b.X, b.Y, b.W, b.H}
+		r = [4]float32{b.X, b.Y, b.W, b.H - u.tipLane(b)}
 	}
 	if r != u.lastStage {
 		u.lastStage = r
 		u.ctrl.SetStage(r[0], r[1], r[2], r[3])
 	}
+}
+
+// tipRoom is how far above its buttons a tooltip of the controls under the picture reaches: its
+// height and its gap from the button (MyGo puts tips above their anchors).
+const tipRoom = 34
+
+// tipLane is how much of the stage's bottom Moonlight's window leaves free, so that the tooltips
+// of the controls under it show whole: the native window would hide the part of a tip over it.
+// The stage's black shows there, as under a picture that does not fill the stage.
+func (u *coviewUI) tipLane(stage ui.Rect) float32 {
+	if !u.ctlBar.Valid() || !u.ph.Peek().Controls || u.full.Peek() {
+		return 0
+	}
+	bar := u.ctlBar.LayoutBounds()
+	if bar.H <= 0 {
+		return 0
+	}
+	buttons := bar.Y + (bar.H-36)/2 // iconBtn's 36 DIPs, in the middle of the bar
+	return min(max(0, tipRoom-(buttons-(stage.Y+stage.H))), stage.H/4)
 }
 
 var itoa = strconv.Itoa

@@ -38,7 +38,8 @@ func main() {
 	ctrl := NewController(*dataDir, id)
 	mygo.Theme.SetSource(mygo.ThemeSource(ctrl.savedPrefs().Theme)) // 设置 › 外观, before the window shows
 	mygo.App.WhenReady(func() {
-		u := &coviewUI{ctrl: ctrl}
+		ov := newOverlayState(ctrl.savedPrefs()) // the settings of the bullet comments and the pen, which both windows show
+		u := &coviewUI{ctrl: ctrl, ov: ov}
 		// StateKey remembers where the window was; one key per data folder, so test instances keep their own
 		// No system title bar: the view's header is the title bar (52 px), with Windows' own buttons at its right
 		w := mygo.NewWindow(mygo.WindowOptions{Title: "CoView", Width: 1280, Height: 800, MinWidth: 420, MinHeight: 520,
@@ -46,6 +47,8 @@ func main() {
 			// cBg: what shows at the edges while a resize outruns the view
 			BackgroundColor: "light-dark(#f3f3f5, #0b0c0f)", Content: ui.View(u.view)})
 		u.win = w
+		// the bullet comments and the pen over the picture, see ui_overlay.go
+		ctrl.openOverlay(w, ov)
 		w.OnLeaveFullScreen(func() { u.c.Post(func() { u.setFull(false) }) }) // Esc or Windows left full screen
 		ctrl.setMainWindow(w.NativeHandle(), func(msg string) {
 			if w.IsFocused() {

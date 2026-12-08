@@ -12,8 +12,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -181,6 +183,17 @@ func TestScenes(t *testing.T) {
 		}
 		u.talkMode.Set(0)
 	}
+	expect("settings-overlay", "弹幕", "显示弹幕", "聊天同时发成弹幕", "字号", "速度", "显示区域", "不透明度", "画笔", "颜色", "粗细", "形状", "笔迹停留", "一直保留")
+	u.ov.dmSize.Set(2)
+	u.ov.danmakuSend.Set(false)
+	for i := 0; readPrefs(dir).Danmaku.Size != 3 || !readPrefs(dir).Danmaku.Private; i++ { // saved off the main thread
+		if i == 100 {
+			t.Errorf("bullet comment settings not saved: %+v", readPrefs(dir).Danmaku)
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	u.ov.danmakuSend.Set(true)
 	tt.Click("关闭设置")
 
 	// the owner, with friends in the room and nobody sharing yet
@@ -259,12 +272,19 @@ func TestScenes(t *testing.T) {
 		t.Errorf("chat-typing: the line holds %q", u.draft.Peek())
 	}
 	// 专注观看 hides the chat: what comes meanwhile counts as unread, until the chat shows again
-	u.focus.Set(true)
-	v := u.v.Peek()
-	v.Chat = append(slices.Clone(v.Chat), ChatMessage{Seq: 7, From: "c", Name: "阿花", Time: at + 5*minute, Text: "冲"},
-		ChatMessage{Seq: 8, From: "b", Name: "小明", Time: at + 5*minute, Text: "好"})
-	u.v.Set(v)
-	settle()
+	// The window's own poll puts the controller's state back and, outside a picture, ends focus
+	// mode; should it come meanwhile, try again.
+	for i := 0; ; i++ {
+		u.focus.Set(true)
+		v := u.v.Peek()
+		v.Chat = append(slices.Clone(v.Chat), ChatMessage{Seq: 7, From: "c", Name: "阿花", Time: at + 5*minute, Text: "冲"},
+			ChatMessage{Seq: 8, From: "b", Name: "小明", Time: at + 5*minute, Text: "好"})
+		u.v.Set(v)
+		settle()
+		if u.focus.Peek() || i == 10 {
+			break
+		}
+	}
 	if n := u.unread(); n != 1 {
 		t.Errorf("focused: %d unread, want 1 (阿花's; 小明's is your own)", n)
 	}
@@ -290,7 +310,7 @@ func TestScenes(t *testing.T) {
 	if voice.Available() {
 		expect("voice-join", "加入语音")
 	}
-	v = u.v.Peek()
+	v := u.v.Peek()
 	v.Voice = VoiceView{Can: true, On: true, Connected: true}
 	u.v.Set(v)
 	u.speaking.Set([]string{"a", "b"})
@@ -327,5 +347,471 @@ func TestScenes(t *testing.T) {
 	expect("kicked", "你被房主移出了房间", "创建房间")
 	if r, ok := tt.Find("提示"); !ok || r.X < 0 || r.X+r.W > 1280 {
 		t.Errorf("kicked: the notice at %+v, off the window", r)
+	}
+}
+
+func TestFitVideo(t *testing.T) {
+	for _, c := range []struct {
+		w, h float32
+		want ui.Rect
+	}{
+		{1600, 900, ui.Rect{X: 0, Y: 0, W: 1600, H: 900}},
+		{1000, 900, ui.Rect{X: 0, Y: 168.75, W: 1000, H: 562.5}}, // narrower: bars above and below
+		{2000, 900, ui.Rect{X: 200, Y: 0, W: 1600, H: 900}},      // wider: bars at the sides
+		{0, 900, ui.Rect{}},
+	} {
+		if got := fitVideo(c.w, c.h); got != c.want {
+			t.Errorf("fitVideo(%v, %v) = %+v, want %+v", c.w, c.h, got, c.want)
+		}
+	}
+}
+
+// TestOverlayBullets: bullet comments cross the picture from its right edge, each on a line of its
+// own while there are free ones, the user's own boxed; the rest wait their turn, and none come
+// while the user turned them off. COVIEW_SHOTS=<folder> saves a picture of them.
+func TestOverlayBullets(t *testing.T) {
+	st := newOverlayState(Prefs{})
+	o := newOverlay(st, nil, nil)
+	tt := ui.NewTester(o.view, 640, 400) // wider than the picture is tall: bars above and below
+	tt.Advance(100 * time.Millisecond)
+	if want := (ui.Rect{X: 0, Y: 20, W: 640, H: 360}); o.video != want {
+		t.Fatalf("picture at %+v, want %+v", o.video, want)
+	}
+	o.post(overlayNews{you: "b", bullets: []ChatMessage{{From: "a", Danmaku: true, Text: "前方高能"}, {From: "b", Danmaku: true, Text: "我也来\n凑热闹"},
+		{From: "c", Danmaku: true, Text: strings.Repeat("长", 80)}}})
+	tt.Advance(1500 * time.Millisecond)
+	if len(o.flying) != 3 {
+		t.Fatalf("%d flying, %d waiting, want 3 flying", len(o.flying), len(o.waiting))
+	}
+	for i, b := range o.flying {
+		if b.lane != i || b.own != (i == 1) {
+			t.Errorf("bullet %d: lane %d, own %v", i, b.lane, b.own)
+		}
+	}
+	if o.flying[1].text != "我也来 凑热闹" || utf8.RuneCountInString(o.flying[2].text) != bulletRunes {
+		t.Errorf("texts %q, %q", o.flying[1].text, o.flying[2].text)
+	}
+	img := tt.Image()
+	scale := float32(img.Bounds().Dx()) / 640
+	white := 0
+	for y := int(20 * scale); y < int(100*scale); y++ {
+		for x := 0; x < img.Bounds().Dx(); x++ {
+			if c := img.RGBAAt(x, y); c.A > 200 && c.R > 220 && c.G > 220 && c.B > 220 {
+				white++
+			}
+		}
+	}
+	if white < 100 {
+		t.Errorf("%d white pixels where the bullet comments fly", white)
+	}
+	if a := img.RGBAAt(int(4*scale), int(4*scale)).A; a != 0 {
+		t.Errorf("the bar above the picture has alpha %d with the pen off, want clear", a)
+	}
+	if shots := os.Getenv("COVIEW_SHOTS"); shots != "" {
+		f, err := os.Create(filepath.Join(shots, "overlay-danmaku.png"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		png.Encode(f, img)
+		f.Close()
+	}
+	tt.Advance(25 * time.Second) // the long one crosses slowest: the picture's width and its own
+	if len(o.flying)+len(o.waiting) != 0 {
+		t.Errorf("%d still flying after they crossed", len(o.flying)+len(o.waiting))
+	}
+
+	// more than the top half has lines for: the rest wait, and go once there is room
+	var many []ChatMessage
+	for i := range 10 {
+		many = append(many, ChatMessage{From: "a", Danmaku: true, Text: "第" + itoa(i) + "条"})
+	}
+	o.post(overlayNews{bullets: many})
+	tt.Advance(100 * time.Millisecond)
+	if len(o.flying) != 7 || len(o.waiting) != 3 {
+		t.Errorf("%d flying, %d waiting, want 7 and 3", len(o.flying), len(o.waiting))
+	}
+	tt.Advance(3 * time.Second)
+	if len(o.waiting) != 0 {
+		t.Errorf("%d still waiting for a line", len(o.waiting))
+	}
+	st.danmakuOn.Set(false)
+	tt.Advance(100 * time.Millisecond)
+	o.post(overlayNews{bullets: many})
+	tt.Advance(100 * time.Millisecond)
+	if len(o.flying)+len(o.waiting) != 0 {
+		t.Errorf("turned off, yet %d flying", len(o.flying)+len(o.waiting))
+	}
+}
+
+// TestOverlayPen: with the pen on, the mouse draws strokes that go to the room as they grow, in
+// the color and shape picked on the toolbar; the others' show with their drawer's name while drawn;
+// the user's own fade when their time is up, or go with the eraser. COVIEW_SHOTS=<folder> saves a
+// picture of it.
+func TestOverlayPen(t *testing.T) {
+	var sent []InkStroke
+	cleared := 0
+	st := newOverlayState(Prefs{Pen: PenPrefs{Color: 2}}) // yellow
+	o := newOverlay(st, func(s InkStroke) { sent = append(sent, s) }, func() { cleared++ })
+	tt := ui.NewTester(o.view, 640, 400)
+	tt.Advance(100 * time.Millisecond)
+	tt.Drag(ui.Point{X: 100, Y: 100}, ui.Point{X: 300, Y: 150})
+	if len(o.ink)+len(sent) != 0 {
+		t.Fatalf("drew with the pen off: %+v", sent)
+	}
+	st.penOn.Set(true)
+	tt.Advance(500 * time.Millisecond)
+	for _, name := range []string{"画笔工具", "黄色", "粗", "箭头", "清除我画的", "退出画笔"} {
+		if _, ok := tt.Find(name); !ok {
+			t.Errorf("no %q on the toolbar", name)
+		}
+	}
+	tt.Drag(ui.Point{X: 100, Y: 100}, ui.Point{X: 300, Y: 150})
+	tt.Advance(100 * time.Millisecond)
+	if len(sent) < 2 {
+		t.Fatalf("sent %d updates of the stroke", len(sent))
+	}
+	if s := sent[len(sent)-1]; s.ID != "1" || !s.Done || s.Color != "#ffd60a" || s.Shape != "free" || len(s.Pts) < 2 || s.Life != 5000 {
+		t.Errorf("sent %+v", s)
+	}
+	tt.Click("箭头")
+	tt.Advance(100 * time.Millisecond)
+	if st.penShape.Peek() != 2 {
+		t.Fatalf("shape %d after clicking the arrow", st.penShape.Peek())
+	}
+	tt.Drag(ui.Point{X: 120, Y: 260}, ui.Point{X: 360, Y: 200})
+	tt.Advance(100 * time.Millisecond)
+	if s := sent[len(sent)-1]; s.ID != "2" || s.Shape != "arrow" || len(s.Pts) != 2 || !s.Done {
+		t.Errorf("sent %+v", s)
+	}
+	// 阿花 draws a box, and is still drawing
+	o.post(overlayNews{you: "b", ink: &inkAnswer{Seq: 3, Strokes: []InkStroke{{ID: "c-1", From: "c", Name: "阿花", Color: "#0a84ff",
+		Width: .015, Shape: "rect", Pts: [][2]float32{{.6, .1}, {.9, .4}}}, {ID: "b-9", From: "b", Pts: [][2]float32{{0, 0}}}}}})
+	tt.Advance(100 * time.Millisecond)
+	if len(o.ink) != 3 || len(o.theirs) != 1 {
+		t.Fatalf("%d strokes, %d theirs, want 3 and 1 (ours come back from the room, and are skipped)", len(o.ink), len(o.theirs))
+	}
+	img := tt.Image()
+	scale := float32(img.Bounds().Dx()) / 640
+	at := func(x, y float32) color.RGBA { return img.RGBAAt(int(x*scale), int(y*scale)) }
+	if c := at(480, 56); c.B < 200 || c.R > 80 {
+		t.Errorf("the top of 阿花's box is %+v, want blue", c)
+	}
+	if c := at(200, 125); c.R < 200 || c.G < 160 || c.B > 100 {
+		t.Errorf("the middle of the line drawn is %+v, want yellow", c)
+	}
+	if a := at(4, 4).A; a == 0 || a > 6 {
+		t.Errorf("the bar above the picture has alpha %d with the pen on, want a faint veil (1 to 6)", a)
+	}
+	if shots := os.Getenv("COVIEW_SHOTS"); shots != "" {
+		f, err := os.Create(filepath.Join(shots, "overlay-pen.png"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		png.Encode(f, img)
+		f.Close()
+	}
+	tt.Advance(6 * time.Second) // ours stay 5 seconds; 阿花's is still drawn
+	if len(o.ink) != 1 || o.ink[0].ID != "c-1" {
+		t.Errorf("after 6 s: %d strokes", len(o.ink))
+	}
+	tt.Drag(ui.Point{X: 100, Y: 100}, ui.Point{X: 200, Y: 100})
+	tt.Click("清除我画的")
+	tt.Advance(100 * time.Millisecond)
+	if cleared != 1 || len(o.ink) != 1 {
+		t.Errorf("eraser: cleared %d times, %d strokes left", cleared, len(o.ink))
+	}
+	o.post(overlayNews{reset: true}) // a new picture
+	tt.Advance(100 * time.Millisecond)
+	if len(o.ink) != 0 {
+		t.Errorf("%d strokes on a new picture", len(o.ink))
+	}
+	tt.Click("退出画笔")
+	tt.Advance(100 * time.Millisecond)
+	if st.penOn.Peek() {
+		t.Error("the pen is still on")
+	}
+}
+
+// TestTipLane: Moonlight's window, over the stage, would hide whatever the page draws there, the
+// top of a tooltip of the controls under the picture among it. So the picture stops short of the
+// stage's bottom by as much as such a tip reaches over the stage, in the page and in focus mode.
+func TestTipLane(t *testing.T) {
+	dir := t.TempDir()
+	id, err := loadIdentity(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrl := NewController(dir, id)
+	u := &coviewUI{ctrl: ctrl}
+	tt := ui.NewTester(u.view, 1280, 800)
+	viewer := &proc{done: make(chan struct{})} // a Moonlight that is watching, its window found
+	viewer.marked.Store(true)
+	viewer.window.Store(1)
+	ctrl.mu.Lock()
+	ctrl.token, ctrl.roomURL, ctrl.lastOK = "t", "http://127.0.0.1:1", time.Now()
+	ctrl.state = &RoomState{Name: "周五电影夜", You: "b", Share: &Share{Seq: 1, MemberID: "a", Title: "Elden Ring", Ready: true},
+		Members: []Member{{ID: "a", Name: "Heaney", Owner: true}, {ID: "b", Name: "小明"}}, Features: []string{featureChat, featureDanmaku, featureInk}}
+	ctrl.viewer = viewer
+	ctrl.mu.Unlock()
+	defer func() { ctrl.mu.Lock(); ctrl.viewer = nil; ctrl.mu.Unlock() }()
+	u.refresh()
+	tt.Advance(time.Second)
+
+	// the bullet comments' switch and the pen's, by the mouse and the keyboard
+	for _, name := range []string{"弹幕", "画笔"} {
+		if _, ok := tt.Find(name); !ok {
+			t.Errorf("no %s button under the picture", name)
+		}
+	}
+	tt.Click("画笔")
+	tt.Advance(100 * time.Millisecond)
+	if !u.ov.penOn.Peek() {
+		t.Error("the pen button did not turn the pen on")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Key(0, ui.KeyD)
+	tt.Advance(100 * time.Millisecond)
+	if u.ov.penOn.Peek() || u.ov.danmakuOn.Peek() {
+		t.Errorf("Esc and D: pen %v, bullet comments %v", u.ov.penOn.Peek(), u.ov.danmakuOn.Peek())
+	}
+	tt.Key(0, ui.KeyP)
+	tt.Advance(100 * time.Millisecond)
+	if !u.ov.penOn.Peek() {
+		t.Error("P did not turn the pen on")
+	}
+	if shots := os.Getenv("COVIEW_SHOTS"); shots != "" {
+		f, err := os.Create(filepath.Join(shots, "controls-pen.png"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		png.Encode(f, tt.Image())
+		f.Close()
+	}
+	// once the picture closes, so does the pen
+	ctrl.mu.Lock()
+	ctrl.viewer = nil
+	ctrl.mu.Unlock()
+	u.refresh()
+	tt.Advance(time.Second)
+	if u.ov.penOn.Peek() {
+		t.Error("the pen stayed on without a picture")
+	}
+	ctrl.mu.Lock()
+	ctrl.viewer = viewer
+	ctrl.mu.Unlock()
+	u.refresh()
+	tt.Advance(time.Second)
+
+	for _, focus := range []bool{true, false} { // focus first: in the test the stage reports once it changes
+		u.focus.Set(focus)
+		tt.Advance(time.Second)
+		if err := tt.Hover("弹出为独立窗口"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(2 * time.Second)
+		var tip *ui.Rect
+		for _, n := range tt.Access().Nodes {
+			if n.Role == ui.RoleTooltip {
+				tip = &ui.Rect{X: float32(n.Bounds.X), Y: float32(n.Bounds.Y), W: float32(n.Bounds.W), H: float32(n.Bounds.H)}
+			}
+		}
+		if tip == nil {
+			t.Fatalf("focus %v: no tooltip shows", focus)
+		}
+		ctrl.mu.Lock()
+		picture := ctrl.stage
+		ctrl.mu.Unlock()
+		stage := u.stage.LayoutBounds()
+		if picture[3] <= 0 || picture[3] >= stage.H {
+			t.Errorf("focus %v: the picture is %v high in a stage %v high, want a little less", focus, picture[3], stage.H)
+		}
+		if bottom := picture[1] + picture[3]; bottom > tip.Y {
+			t.Errorf("focus %v: the picture reaches down to %v, over the tooltip, which starts at %v", focus, bottom, tip.Y)
+		}
+		if lane := stage.H - picture[3]; lane > tipRoom {
+			t.Errorf("focus %v: the picture leaves %v free, more than a tip needs (%v)", focus, lane, tipRoom)
+		}
+		tt.MoveTo(ui.Point{X: 5, Y: 400})
+		tt.Advance(time.Second)
+	}
+}
+
+// TestCoverVideo: a point drawn on the picture lands on the same spot of the shared window on the
+// sharer's screen, whatever the window's shape: Sunshine fits the window into the 16:9 picture, as
+// large as fits and centered (display_vram.cpp), and coverVideo undoes that.
+func TestCoverVideo(t *testing.T) {
+	for _, win := range [][2]float32{{1600, 900}, {800, 1000}, {2000, 600}, {1280, 1024}} {
+		w, h := win[0], win[1]
+		k := min(1920/w, 1080/h) // Sunshine's picture is 1920×1080
+		ox, oy := (1920-w*k)/2, (1080-h*k)/2
+		v := coverVideo(w, h)
+		for _, pt := range [][2]float32{{0, 0}, {w / 2, h / 2}, {w, h}, {w * .3, h * .8}} {
+			u := [2]float32{(ox + pt[0]*k) / 1920, (oy + pt[1]*k) / 1080} // where a viewer draws it
+			got := [2]float32{v.X + u[0]*v.W, v.Y + u[1]*v.H}
+			if math.Abs(float64(got[0]-pt[0])) > .05 || math.Abs(float64(got[1]-pt[1])) > .05 {
+				t.Errorf("%v×%v window: drawn at %v of the picture, lands at %v, want %v", w, h, u, got, pt)
+			}
+		}
+	}
+}
+
+// TestOverlayShare: over the shared window, bullet comments cross all of it, not a 16:9 part of it;
+// the sharer draws in the picture's terms; and the settings hide either there. COVIEW_SHOTS=<folder>
+// saves a picture of it.
+func TestOverlayShare(t *testing.T) {
+	var sent []InkStroke
+	st := newOverlayState(Prefs{})
+	o := newOverlay(st, func(s InkStroke) { sent = append(sent, s) }, nil)
+	tt := ui.NewTester(o.view, 640, 640) // a square window
+	tt.Advance(100 * time.Millisecond)
+	if !o.showOn.Load() {
+		t.Error("the overlay would not show over the shared window by default")
+	}
+	o.onShare.Store(true)
+	o.post(overlayNews{mode: true})
+	tt.Advance(100 * time.Millisecond)
+	if want := coverVideo(640, 640); o.video != want {
+		t.Fatalf("picture at %+v, want %+v", o.video, want)
+	}
+	o.post(overlayNews{you: "a", bullets: []ChatMessage{{From: "b", Danmaku: true, Text: "这把稳了"}}})
+	o.post(overlayNews{you: "a", ink: &inkAnswer{Seq: 1, Strokes: []InkStroke{{ID: "c-1", From: "c", Name: "阿花", Color: "#0a84ff",
+		Width: .015, Shape: "ellipse", Pts: [][2]float32{{.4, .3}, {.6, .7}}}}}})
+	tt.Advance(1500 * time.Millisecond)
+	if len(o.flying) != 1 {
+		t.Fatalf("%d flying", len(o.flying))
+	}
+	img := tt.Image()
+	scale := float32(img.Bounds().Dx()) / 640
+	white := 0
+	for y := 0; y < int(40*scale); y++ { // the window's top, where a 16:9 picture inside it would have a bar
+		for x := 0; x < img.Bounds().Dx(); x++ {
+			if c := img.RGBAAt(x, y); c.A > 200 && c.R > 220 && c.G > 220 && c.B > 220 {
+				white++
+			}
+		}
+	}
+	if white < 50 {
+		t.Errorf("%d white pixels at the window's top, where the bullet comment flies", white)
+	}
+	// 阿花's ellipse spans .4 to .6 of the picture's width, which reaches past the square window
+	if c := img.RGBAAt(int(320*scale), int(192*scale)); c.B < 200 {
+		t.Errorf("the top of 阿花's ellipse is %+v, want blue", c)
+	}
+	if shots := os.Getenv("COVIEW_SHOTS"); shots != "" {
+		f, err := os.Create(filepath.Join(shots, "overlay-share.png"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		png.Encode(f, img)
+		f.Close()
+	}
+
+	st.penOn.Set(true)
+	tt.Advance(500 * time.Millisecond)
+	if r, ok := tt.Find("画笔工具"); !ok || r.Y+r.H < 600 {
+		t.Errorf("the toolbar at %+v, want at the window's bottom", r)
+	}
+	tt.Drag(ui.Point{X: 320, Y: 320}, ui.Point{X: 420, Y: 320})
+	tt.Advance(100 * time.Millisecond)
+	if len(sent) == 0 {
+		t.Fatal("drew nothing")
+	}
+	if p := sent[len(sent)-1].Pts[0]; math.Abs(float64(p[0]-.5)) > .01 || math.Abs(float64(p[1]-.5)) > .01 {
+		t.Errorf("the window's middle went to the room as %v of the picture, want its middle", p)
+	}
+	st.penOn.Set(false)
+
+	// the settings hide the strokes and the bullet comments over the shared window
+	st.inkOnShare.Set(false)
+	tt.Advance(100 * time.Millisecond)
+	img = tt.Image()
+	if a := img.RGBAAt(int(320*scale), int(192*scale)).A; a != 0 {
+		t.Errorf("strokes hidden, yet alpha %d where 阿花's ellipse is", a)
+	}
+	st.dmOnShare.Set(false)
+	tt.Advance(100 * time.Millisecond)
+	if o.showOn.Load() {
+		t.Error("the overlay would still show over the shared window with nothing to show")
+	}
+	o.post(overlayNews{bullets: []ChatMessage{{From: "b", Danmaku: true, Text: "还在吗"}}})
+	tt.Advance(100 * time.Millisecond)
+	if len(o.flying)+len(o.waiting) != 0 {
+		t.Errorf("hidden over the shared window, yet %d flying", len(o.flying)+len(o.waiting))
+	}
+
+	// back over a picture, which shows both whatever the shared window's settings
+	o.onShare.Store(false)
+	o.post(overlayNews{mode: true, bullets: []ChatMessage{{From: "b", Danmaku: true, Text: "换我来"}}})
+	tt.Advance(100 * time.Millisecond)
+	if want := fitVideo(640, 640); o.video != want || len(o.flying) != 1 {
+		t.Errorf("over a picture: at %+v, want %+v; %d flying, want 1", o.video, want, len(o.flying))
+	}
+}
+
+// TestSharerControls: while the user shares, the room offers the pen and the bullet comments over
+// the shared window, and holds global hotkeys for them (Esc too while the pen is on), letting go of
+// them once they do nothing.
+func TestSharerControls(t *testing.T) {
+	dir := t.TempDir()
+	id, err := loadIdentity(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrl := NewController(dir, id)
+	u := &coviewUI{ctrl: ctrl}
+	u.hot.set = func(hotkey, bool) {} // the test holds none for real
+	tt := ui.NewTester(u.view, 1280, 800)
+	setShare := func(share *Share) {
+		ctrl.mu.Lock()
+		ctrl.token, ctrl.roomURL, ctrl.lastOK = "t", "http://127.0.0.1:1", time.Now()
+		ctrl.state = &RoomState{Name: "周五电影夜", You: "a", Share: share, Members: []Member{{ID: "a", Name: "Heaney", Owner: true}, {ID: "b", Name: "小明"}},
+			Features: []string{featureChat, featureDanmaku, featureInk}}
+		ctrl.mu.Unlock()
+		u.refresh()
+		tt.Advance(time.Second)
+	}
+	held := func() [3]bool { return [3]bool{u.hot.on[hkPen.id], u.hot.on[hkDanmaku.id], u.hot.on[hkEsc.id]} }
+	setShare(&Share{Seq: 1, MemberID: "a", Title: "Elden Ring", Ready: true})
+	for _, s := range []string{"你正在共享", "在共享的窗口上画", "关闭弹幕", "只在你的屏幕上显示"} {
+		if !tt.HasText(s) {
+			t.Errorf("sharing: no %q in %q", s, tt.Texts())
+		}
+	}
+	if h := held(); h != [3]bool{true, true, false} {
+		t.Errorf("sharing: hotkeys held %v, want the pen's and the bullet comments'", h)
+	}
+	if shots := os.Getenv("COVIEW_SHOTS"); shots != "" {
+		f, err := os.Create(filepath.Join(shots, "sharer-controls.png"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		png.Encode(f, tt.Image())
+		f.Close()
+	}
+	tt.Click("在共享的窗口上画")
+	tt.Advance(100 * time.Millisecond)
+	if !u.ov.penOn.Peek() || !tt.HasText("退出画笔") || !held()[2] {
+		t.Errorf("pen button: on %v, Esc held %v", u.ov.penOn.Peek(), held()[2])
+	}
+	u.hotkey(hkEsc.id)
+	tt.Advance(100 * time.Millisecond)
+	if u.ov.penOn.Peek() || held()[2] {
+		t.Errorf("Esc: pen %v, Esc still held %v", u.ov.penOn.Peek(), held()[2])
+	}
+	u.hotkey(hkPen.id)
+	u.hotkey(hkDanmaku.id)
+	tt.Advance(100 * time.Millisecond)
+	if !u.ov.penOn.Peek() || u.ov.danmakuOn.Peek() || !tt.HasText("打开弹幕") {
+		t.Errorf("hotkeys: pen %v, bullet comments %v", u.ov.penOn.Peek(), u.ov.danmakuOn.Peek())
+	}
+	u.ov.inkOnShare.Set(false) // 画笔 › 共享时显示在我的窗口上 off: no pen there either
+	tt.Advance(100 * time.Millisecond)
+	if u.ov.penOn.Peek() || tt.HasText("在共享的窗口上画") || held() != [3]bool{false, true, false} {
+		t.Errorf("strokes hidden: pen %v, hotkeys %v", u.ov.penOn.Peek(), held())
+	}
+	u.ov.inkOnShare.Set(true)
+	setShare(nil) // the share ends
+	if held() != [3]bool{} || tt.HasText("在共享的窗口上画") {
+		t.Errorf("after the share: hotkeys %v", held())
 	}
 }

@@ -2,7 +2,7 @@
   "name": "CoView",
   "slug": "coview",
   "identifier": "com.coview.app",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "copyright": "© 2026 CoView",
   "icon": "../dist/icon.png",
   "out": "../dist/installer",

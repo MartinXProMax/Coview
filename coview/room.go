@@ -41,6 +41,13 @@ const (
 // featureVoice: the owner's CoView passes voice on (see package voice), on UDP voice.Port.
 const featureVoice = "voice"
 
+// featureDanmaku: the owner's CoView keeps ChatMessage.Danmaku, so messages can cross the picture;
+// featureInk: it passes the pen's strokes on (POST /ink, ink.go). Both from 0.3.2.
+const (
+	featureDanmaku = "danmaku"
+	featureInk     = "ink"
+)
+
 // Member is one CoView in the room. Cert is its identity: the sharer's Sunshine trusts
 // every member's cert, and viewers pin the sharer's cert, so nobody pairs with a PIN.
 type Member struct {
@@ -82,6 +89,8 @@ type ChatMessage struct {
 	Avatar string `json:"avatar,omitempty"` // the sender's avatar's hash
 	Time   int64  `json:"time"`             // Unix milliseconds, by the owner's clock
 	Text   string `json:"text"`
+	// Danmaku: the sender sent it over the picture too, as a bullet comment (弹幕); never before 0.3.2
+	Danmaku bool `json:"danmaku,omitempty"`
 }
 
 // Invite is what a friend needs to join: the passcode and every address of the owner's PC.
@@ -126,13 +135,14 @@ type Room struct {
 	voice       *voice.SFU             // passes the voice on; nil if this room has none
 	closed      bool                   // the owner closed it: every request hears closedMsg
 	told        map[string]bool        // members who heard it closed, by ID
+	ink         roomInk                // the pen's strokes over the picture (ink.go)
 	now         func() time.Time
 }
 
 func NewRoom(name string, allowAll bool) *Room {
 	n, _ := rand.Int(rand.Reader, big.NewInt(1000000))
 	return &Room{name: name, passcode: fmt.Sprintf("%06d", n.Int64()), allowAll: allowAll, allowInvite: true, banned: map[string]bool{},
-		avatars: map[string][]byte{}, sent: map[string][]time.Time{}, told: map[string]bool{}, now: time.Now}
+		avatars: map[string][]byte{}, sent: map[string][]time.Time{}, told: map[string]bool{}, ink: newRoomInk(), now: time.Now}
 }
 
 func (r *Room) Passcode() string { return r.passcode }
@@ -207,6 +217,7 @@ func (r *Room) OwnerAvatar() (hash string, jpg []byte) {
 func (r *Room) Close() {
 	r.mu.Lock()
 	r.closed = true
+	r.ink.changed() // the long polls of POST /ink hear it too
 	r.mu.Unlock()
 }
 
@@ -232,12 +243,14 @@ func (r *Room) ForceStop() {
 	r.mu.Unlock()
 }
 
-// endShare ends the share, if any, and notes it in the chat once it was up. Call with r.mu held.
+// endShare ends the share, if any, and notes it in the chat once it was up. What was drawn over
+// its picture goes with it. Call with r.mu held.
 func (r *Room) endShare() {
 	if r.share != nil && r.share.Ready {
 		r.note(r.nameOf(r.share.MemberID) + " 的共享结束了")
 	}
 	r.share = nil
+	r.ink.drop(func(*inkEntry) bool { return true })
 }
 
 func (r *Room) nameOf(id string) string {
@@ -249,12 +262,13 @@ func (r *Room) nameOf(id string) string {
 	return "?"
 }
 
-// say adds a message to the chat, from m or, for nil, from the room. Call with r.mu held.
-func (r *Room) say(m *Member, text string) {
+// say adds a message to the chat, from m or, for nil, from the room; danmaku sends a member's
+// over the picture too. Call with r.mu held.
+func (r *Room) say(m *Member, text string, danmaku bool) {
 	r.chatSeq++
 	msg := ChatMessage{Seq: r.chatSeq, Time: r.now().UnixMilli(), Text: text}
 	if m != nil {
-		msg.From, msg.Name, msg.Avatar = m.ID, m.Name, m.Avatar
+		msg.From, msg.Name, msg.Avatar, msg.Danmaku = m.ID, m.Name, m.Avatar, danmaku
 	}
 	r.chat = append(r.chat, msg)
 	if len(r.chat) > chatKeep {
@@ -262,7 +276,7 @@ func (r *Room) say(m *Member, text string) {
 	}
 }
 
-func (r *Room) note(text string) { r.say(nil, text) }
+func (r *Room) note(text string) { r.say(nil, text, false) }
 
 // chatAfter is the messages after seq, at most chatBatch of the newest. Call with r.mu held.
 func (r *Room) chatAfter(seq int) []ChatMessage {
@@ -336,6 +350,7 @@ func (r *Room) prune() {
 		}
 		r.note(m.Name + " 离开了房间") // its share ending goes without saying
 		delete(r.sent, m.ID)
+		r.ink.drop(func(e *inkEntry) bool { return e.From == m.ID })
 		if r.voice != nil && m.Voice {
 			r.voice.Leave(m.ID)
 		}
@@ -365,7 +380,7 @@ func (r *Room) byToken(token string) *Member {
 }
 
 func (r *Room) state(you *Member) RoomState {
-	s := RoomState{Name: r.name, AllowAll: r.allowAll, AllowInvite: r.allowInvite, You: you.ID, Features: []string{featureChat}}
+	s := RoomState{Name: r.name, AllowAll: r.allowAll, AllowInvite: r.allowInvite, You: you.ID, Features: []string{featureChat, featureDanmaku, featureInk}}
 	if r.allowInvite || you.Owner {
 		s.Invite = &Invite{Passcode: r.passcode, Addrs: slices.Clone(r.addrs)}
 	}
@@ -397,7 +412,8 @@ type roomRequest struct {
 	// ChatAfter (state, chat) asks for the chat after this message, 0 for the newest chatBatch;
 	// unset, as from CoView 0.2.4 and before, the answer carries no chat.
 	ChatAfter *int   `json:"chatAfter,omitempty"`
-	Text      string `json:"text,omitempty"` // chat: the message
+	Text      string `json:"text,omitempty"`    // chat: the message
+	Danmaku   bool   `json:"danmaku,omitempty"` // chat: send it over the picture too
 	// voice: Action join (with Offer, the caller's WebRTC offer), leave or mute; Muted for join and mute
 	Offer string `json:"offer,omitempty"`
 	Muted bool   `json:"muted,omitempty"`
@@ -412,7 +428,7 @@ type voiceAnswer struct {
 // jpegBytes is an answer sent as the picture itself rather than as JSON.
 type jpegBytes []byte
 
-// Handler serves the room API: POST /join, /state (also the heartbeat), /share, /chat, /voice, /avatar, /leave;
+// Handler serves the room API: POST /join, /state (also the heartbeat), /share, /chat, /voice, /ink, /avatar, /leave;
 // and GET /owner-avatar, which needs no passcode: lobbies around show it with the room, as they show the owner's name.
 func (r *Room) Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -466,7 +482,7 @@ func (r *Room) Handler() http.Handler {
 		case !r.canSend(m):
 			return nil, http.StatusTooManyRequests, "发得太快了，歇一下再发"
 		}
-		r.say(m, text)
+		r.say(m, text, in.Danmaku)
 		return r.stateWithChat(m, in), 0, ""
 	}))
 	mux.HandleFunc("POST /share", r.withMember(func(m *Member, in roomRequest) (any, int, string) {
@@ -480,6 +496,7 @@ func (r *Room) Handler() http.Handler {
 			}
 			r.seq++
 			r.share = &Share{Seq: r.seq, MemberID: m.ID, Title: in.Title}
+			r.ink.drop(func(*inkEntry) bool { return true }) // a new picture: nothing drawn on it yet
 		case "ready":
 			if r.share == nil || r.share.MemberID != m.ID {
 				return nil, http.StatusConflict, "你没有在共享"
@@ -503,6 +520,7 @@ func (r *Room) Handler() http.Handler {
 		return r.state(m), 0, ""
 	}))
 	mux.HandleFunc("POST /voice", r.serveVoice)
+	mux.HandleFunc("POST /ink", r.serveInk)
 	mux.HandleFunc("POST /avatar", r.withMember(func(m *Member, in roomRequest) (any, int, string) {
 		if b, ok := r.avatars[in.Hash]; ok {
 			return jpegBytes(b), 0, ""

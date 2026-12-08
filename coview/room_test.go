@@ -224,6 +224,7 @@ func TestRoomInvite(t *testing.T) {
 		t.Fatalf("member's state: %v %+v", err, st)
 	}
 	member := &Controller{roomURL: srv.URL, token: b.Token, place: make(chan struct{}, 1)}
+	defer member.LeaveRoom() // ends its long poll of the room's ink, which srv.Close would wait for
 	member.tick()
 	if v := member.State(); v.Passcode != room.Passcode() || len(v.LocalIPs) != 2 {
 		t.Fatalf("member's view: %q %v", v.Passcode, v.LocalIPs)
@@ -494,7 +495,7 @@ func TestControllerSendChat(t *testing.T) {
 	srv := httptest.NewServer(room.Handler())
 	defer srv.Close()
 	owner := room.AddOwner(Profile{Name: "A"}, "cert-a")
-	room.say(nil, "房间开了") // before B joined
+	room.say(nil, "房间开了", false) // before B joined
 
 	var b struct{ Token, ID string }
 	if err := (&Controller{}).post(srv.URL, "/join", roomRequest{Passcode: room.Passcode(), Name: "B", Cert: "cert-b"}, &b); err != nil {
@@ -514,6 +515,9 @@ func TestControllerSendChat(t *testing.T) {
 	v := c.State()
 	if len(v.Chat) != 4 || v.Chat[2].Text != "我到了" || v.Chat[3].Name != "A" {
 		t.Fatalf("chat: %+v", v.Chat)
+	}
+	if !v.Chat[2].Danmaku || v.Chat[3].Danmaku { // ours goes over the picture too, as the settings have it by default
+		t.Errorf("bullet comments: ours %v, A's %v", v.Chat[2].Danmaku, v.Chat[3].Danmaku)
 	}
 	select {
 	case msg := <-alerts:

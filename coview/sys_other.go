@@ -21,3 +21,10 @@ func closeWindow(uintptr)                                    {}
 func allowThroughFirewall() bool                             { return true }
 func killWithUs(int)                                         {}
 func keyDown(int) bool                                       { return false }
+func coverWindow(uintptr, uintptr)                           {}
+func setOwner(uintptr, uintptr)                              {}
+func stackOver(uintptr, uintptr)                             {}
+func windowVisible(uintptr) bool                             { return true }
+func coverFrame(uintptr, uintptr)                            {}
+func keepFromCapture(uintptr, bool)                          {}
+func startHotkeys(func(int)) func(hotkey, bool)              { return nil }

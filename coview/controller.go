@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"image"
@@ -67,6 +68,7 @@ type View struct {
 	Hostname    string        `json:"hostname"`
 	Chat        []ChatMessage `json:"chat"`    // the room's chat this CoView has seen, oldest first
 	CanChat     bool          `json:"canChat"` // the owner's CoView has a chat
+	CanInk      bool          `json:"canInk"`  // and a pen: it passes strokes on
 	Voice       VoiceView     `json:"voice"`
 	Nick        string        `json:"nick"`       // the name last used in a room
 	JoinAddr    string        `json:"joinAddr"`   // the room address that last worked
@@ -114,10 +116,11 @@ type Controller struct {
 	viewerSeq    int // share the viewer was started for
 	volume       int // 0-100, also in viewer\volume where Moonlight reads it
 	onTop        bool
-	playback     Playback   // stream settings for the next viewer; also in playback.json
-	viewerTitle  string     // names the viewer window after what it shows, when it is a window of its own
-	mainHWND     uintptr    // CoView's own window, which the viewer plays inside (Playback.Embed)
-	stage        [4]float32 // where in the window it plays: x, y, width, height in DIPs; 0 = not laid out
+	playback     Playback       // stream settings for the next viewer; also in playback.json
+	viewerTitle  string         // names the viewer window after what it shows, when it is a window of its own
+	mainHWND     uintptr        // CoView's own window, which the viewer plays inside (Playback.Embed)
+	overlay      *overlayWindow // bullet comments and the pen over the picture (ui_overlay.go); nil in tests
+	stage        [4]float32     // where in the window it plays: x, y, width, height in DIPs; 0 = not laid out
 	place        chan struct{}
 	firewallOnce sync.Once // asked Windows to let other PCs in, see openFirewall
 	hostname     string
@@ -125,10 +128,23 @@ type Controller struct {
 	prefs        Prefs            // also in prefs.json
 	avatar       []byte           // this CoView's avatar, also in avatar.jpg; nil for none
 	alert        func(msg string) // tells the user of news in the room while CoView is in the background
+	inkShare     int              // the share whose picture the overlay's strokes are on
+
+	// the pen's strokes (ink.go), apart from c.mu, which waits on the network at times, so that
+	// drawing never does
+	inkMu     sync.Mutex
+	inkToken  string               // the membership whose ink we follow, "" for none
+	inkYou    string               // our member ID in it
+	inkOut    map[string]InkStroke // our strokes changed since we last sent them, by ID
+	inkClear  bool                 // take all ours away, before inkOut
+	inkKick   chan struct{}
+	inkClient http.Client        // for the long polls of POST /ink
+	inkCancel context.CancelFunc // ends the one waiting
 }
 
 func NewController(dataDir string, id Identity) *Controller {
-	c := &Controller{dataDir: dataDir, id: id, httpClient: http.Client{Timeout: 3 * time.Second}}
+	c := &Controller{dataDir: dataDir, id: id, httpClient: http.Client{Timeout: 3 * time.Second},
+		inkClient: http.Client{Timeout: inkWait + 5*time.Second}, inkKick: make(chan struct{}, 1)}
 	c.hostname, _ = os.Hostname()
 	c.volume = readVolume(dataDir)
 	c.playback = readPlayback(dataDir)
@@ -152,6 +168,7 @@ func (c *Controller) State() View {
 		Nick: c.prefs.Nick, JoinAddr: c.prefs.JoinAddr, Chat: c.chat[:len(c.chat):len(c.chat)]}
 	if c.state != nil {
 		v.CanChat = slices.Contains(c.state.Features, featureChat)
+		v.CanInk = slices.Contains(c.state.Features, featureInk)
 		v.Voice.Can = voice.Available() && slices.Contains(c.state.Features, featureVoice)
 	}
 	v.Voice.On, v.Voice.Muted, v.Voice.Note = c.voice != nil, c.muted, c.voiceErr
@@ -460,6 +477,8 @@ func (c *Controller) leave(status string) {
 		c.closeRoom()
 	}
 	c.room, c.server, c.disco, c.token, c.state, c.status, c.chat = nil, nil, nil, "", nil, status, nil
+	c.stopInk()
+	c.inkShare = 0
 	// Closing waits for their goroutines, which may wait for c.mu
 	if e := c.voice; e != nil {
 		go e.Close()
@@ -703,14 +722,15 @@ func (c *Controller) SendChat(text string) error {
 	}
 	after := c.chatSeq()
 	var st RoomState
-	if err := c.post(c.roomURL, "/chat", roomRequest{Token: c.token, Text: text, ChatAfter: &after}, &st); err != nil {
+	in := roomRequest{Token: c.token, Text: text, ChatAfter: &after, Danmaku: !c.prefs.Danmaku.Private}
+	if err := c.post(c.roomURL, "/chat", in, &st); err != nil {
 		var re *roomError
 		if errors.As(err, &re) && re.code == http.StatusNotFound {
 			return errors.New("房主的 CoView 版本较旧，还不能聊天")
 		}
 		return err
 	}
-	c.addChat(st.Chat)
+	c.overlay.post(overlayNews{bullets: bulletsIn(c.addChat(st.Chat)), you: st.You})
 	return nil
 }
 
@@ -739,6 +759,9 @@ func (c *Controller) FindRooms() []FoundRoom { return discoverRooms(800 * time.M
 
 func (c *Controller) StartShare(hwnd int64, title string) error {
 	c.openFirewall()
+	if err := portTaken(sunshineHTTP); err != nil {
+		return err
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.token == "" {
@@ -784,6 +807,49 @@ func (c *Controller) announceWhenReady(host *proc, url, token string) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+// portTaken says why we cannot share when something on this PC already holds Sunshine's port
+// at addr, usually a Sunshine or Apollo the user installed. Our Sunshine would start anyway, but
+// viewers reach the other one, find a certificate they do not trust, and wait until they give up.
+func portTaken(addr string) error {
+	_, port, _ := net.SplitHostPort(addr)
+	// Sunshine holds the port on all addresses, IPv4 only or both families; ask for each.
+	if canListen("tcp", ":"+port) && canListen("tcp4", "0.0.0.0:"+port) {
+		return nil
+	}
+	switch name := serverName("http://" + addr + "/serverinfo"); {
+	case strings.HasPrefix(name, "CoView"):
+		return errors.New("这台电脑上的另一个 CoView 正在共享，或者上次的共享没有退出干净。请先停止它（任务管理器里结束 sunshine.exe），再开始共享。")
+	case name != "":
+		return fmt.Errorf("这台电脑上已经在运行另一个串流服务「%s」（一般是自己装的 Sunshine 或 Apollo），它占着端口 %s，大家会连到它，看不到你的共享。请先退出它，再开始共享。", name, port)
+	default:
+		return fmt.Errorf("端口 %s 被别的程序占用了，大家连不上你的共享。请先关掉占用它的程序，再开始共享。", port)
+	}
+}
+
+func canListen(network, addr string) bool {
+	l, err := net.Listen(network, addr)
+	if err != nil {
+		return false
+	}
+	l.Close()
+	return true
+}
+
+// serverName is the name a GameStream host (Sunshine, Apollo) at url gives itself, or "".
+func serverName(url string) string {
+	client := http.Client{Timeout: time.Second}
+	resp, err := client.Get(url)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	var info struct {
+		Hostname string `xml:"hostname"`
+	}
+	xml.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&info)
+	return strings.TrimSpace(info.Hostname)
 }
 
 // SwitchShare points our running share at another window; viewers stay connected.
@@ -900,8 +966,8 @@ func (c *Controller) kick() {
 }
 
 // placer keeps the viewer window where it belongs: inside CoView's window over the page's stage,
-// or a window of its own. It runs alone and off c.mu, as moving another process's window waits
-// for that process.
+// or a window of its own, and the overlay over it, or over the window we share. It runs alone and
+// off c.mu, as moving another process's window waits for that process.
 func (c *Controller) placer() {
 	var done string
 	for range c.place {
@@ -910,21 +976,34 @@ func (c *Controller) placer() {
 		if c.viewer != nil {
 			hwnd = c.viewer.window.Load()
 		}
+		shared := c.sharedWindow()
 		parent, stage, title, onTop := c.mainHWND, c.stage, c.viewerTitle, c.onTop
 		if !c.playback.Embed {
 			parent, stage = 0, [4]float32{}
 		} else {
 			title, onTop = "", false
 		}
+		overlay := c.overlay
 		c.mu.Unlock()
 		if hwnd == 0 {
+			overlay.coverShared(shared)
 			continue // no window yet
 		}
 		if key := fmt.Sprint(hwnd, parent, stage, title, onTop); key != done {
 			placeViewer(hwnd, parent, stage, title, onTop)
 			done = key
 		}
+		overlay.coverViewer(hwnd, parent != 0, stage[2] > 0)
 	}
+}
+
+// sharedWindow is the window we share while the others can watch it, else 0. Call with c.mu held.
+func (c *Controller) sharedWindow() uintptr {
+	st := c.state
+	if st == nil || st.Share == nil || st.Share.MemberID != st.You || !st.Share.Ready || !c.host.running() {
+		return 0
+	}
+	return uintptr(c.shareHWND)
 }
 
 // setMainWindow tells the controller which window the viewer plays inside, and how to tell the
@@ -1056,16 +1135,26 @@ func (c *Controller) tick() {
 		return
 	}
 	msgs := news(c.state, &st)
-	for _, m := range c.addChat(st.Chat) {
-		if c.state != nil && m.From != "" && m.From != st.You { // not what was there before we joined
-			msgs = append(msgs, m.Name+"："+m.Text)
+	fresh := c.addChat(st.Chat)
+	if c.state != nil { // not what was there before we joined
+		for _, m := range fresh {
+			if m.From != "" && m.From != st.You {
+				msgs = append(msgs, m.Name+"："+m.Text)
+			}
 		}
+		c.overlay.post(overlayNews{bullets: bulletsIn(fresh), you: st.You})
+	}
+	if seq := shareSeq(&st); seq != c.inkShare { // a new picture: what was drawn on the last is gone
+		c.inkShare = seq
+		c.overlay.post(overlayNews{reset: true})
 	}
 	if len(msgs) > 0 && c.alert != nil {
 		go c.alert(strings.Join(msgs, "\n"))
 	}
 	st.Chat = nil // kept in c.chat; the state the window compares stays small
 	c.lastOK, c.state = time.Now(), &st
+	c.kick() // the overlay may go over the window we share, or come off it
+	c.startInk()
 	c.applyGains()
 	if c.reconcile() {
 		go c.post(url, "/share", roomRequest{Token: token, Action: "ready"}, nil)
@@ -1136,6 +1225,14 @@ func memberName(st *RoomState, id string) string {
 
 // news lists what happened in the room between two polls that the user wants to hear of while
 // CoView is in the background: someone joined, someone started sharing.
+// shareSeq is the Seq of st's share, 0 for none.
+func shareSeq(st *RoomState) int {
+	if st.Share == nil {
+		return 0
+	}
+	return st.Share.Seq
+}
+
 func news(prev, cur *RoomState) []string {
 	if prev == nil {
 		return nil // just joined: everyone there is not news
@@ -1182,9 +1279,19 @@ func (e *dialError) Error() string { return e.msg }
 func (e *dialError) Unwrap() error { return e.err }
 
 // post sends a room request and decodes the JSON answer into out (if not nil).
-func (c *Controller) post(base, path string, in roomRequest, out any) error {
+func (c *Controller) post(base, path string, in, out any) error {
+	return c.postWith(context.Background(), &c.httpClient, base, path, in, out)
+}
+
+// postWith is post through client, until ctx is done.
+func (c *Controller) postWith(ctx context.Context, client *http.Client, base, path string, in, out any) error {
 	body, _ := json.Marshal(in)
-	resp, err := c.httpClient.Post(base+path, "application/json", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+path, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
 	if err != nil {
 		host := strings.TrimPrefix(base, "http://")
 		if h, _, err := net.SplitHostPort(host); err == nil {

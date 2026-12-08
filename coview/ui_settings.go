@@ -259,6 +259,7 @@ func (u *coviewUI) settingsBody() {
 		rule()
 		setRow("不在最前面时静音", "", toggle(u.muteBlur, "不在最前面时静音"))
 	})
+	u.overlaySettings()
 	u.voiceSettingsBody()
 	u.aboutRows()
 }

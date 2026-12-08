@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -31,10 +32,19 @@ var (
 	procSetWindowLongPtrW     = user32.NewProc("SetWindowLongPtrW")
 	procEnableWindow          = user32.NewProc("EnableWindow")
 	procGetWindowRect         = user32.NewProc("GetWindowRect")
+	procGetClientRect         = user32.NewProc("GetClientRect")
+	procClientToScreen        = user32.NewProc("ClientToScreen")
 	procPostMessageW          = user32.NewProc("PostMessageW")
+	procSetDisplayAffinity    = user32.NewProc("SetWindowDisplayAffinity")
+	procRegisterHotKey        = user32.NewProc("RegisterHotKey")
+	procUnregisterHotKey      = user32.NewProc("UnregisterHotKey")
+	procGetMessageW           = user32.NewProc("GetMessageW")
+	procPeekMessageW          = user32.NewProc("PeekMessageW")
+	procPostThreadMessageW    = user32.NewProc("PostThreadMessageW")
 	procDwmGetWindowAttribute = syscall.NewLazyDLL("dwmapi.dll").NewProc("DwmGetWindowAttribute")
 	kernel32                  = syscall.NewLazyDLL("kernel32.dll")
 	procQueryFullImageName    = kernel32.NewProc("QueryFullProcessImageNameW")
+	procGetCurrentThreadId    = kernel32.NewProc("GetCurrentThreadId")
 	procCreateJobObjectW      = kernel32.NewProc("CreateJobObjectW")
 	procSetInformationJob     = kernel32.NewProc("SetInformationJobObject")
 	procAssignProcessToJob    = kernel32.NewProc("AssignProcessToJobObject")
@@ -252,4 +262,147 @@ func processPath(pid uint32) string {
 func keyDown(vk int) bool {
 	r, _, _ := procGetAsyncKeyState.Call(uintptr(vk))
 	return r&0x8000 != 0
+}
+
+// coverWindow moves the window over onto target's client area (its picture, without the frame
+// a window of its own has), to the pixel, leaving their order as it is. Moving onto a display of
+// another scale makes the window resize itself for it (WM_DPICHANGED), so then it moves again.
+func coverWindow(over, target uintptr) {
+	const swpNoZOrder, swpNoActivate, swpNoOwnerZOrder = 0x4, 0x10, 0x200
+	var c [4]int32
+	if ok, _, _ := procGetClientRect.Call(target, uintptr(unsafe.Pointer(&c))); ok == 0 {
+		return
+	}
+	var pt [2]int32
+	procClientToScreen.Call(target, uintptr(unsafe.Pointer(&pt)))
+	want := [4]int32{pt[0], pt[1], pt[0] + c[2], pt[1] + c[3]}
+	var got [4]int32
+	for range 2 {
+		if procGetWindowRect.Call(over, uintptr(unsafe.Pointer(&got))); got == want {
+			return
+		}
+		procSetWindowPos.Call(over, 0, uintptr(want[0]), uintptr(want[1]), uintptr(want[2]-want[0]), uintptr(want[3]-want[1]),
+			swpNoZOrder|swpNoActivate|swpNoOwnerZOrder)
+	}
+}
+
+// coverFrame moves the window over onto all of target as Windows.Graphics.Capture takes it: its
+// frame as seen (DWMWA_EXTENDED_FRAME_BOUNDS, with the title bar, without the invisible borders
+// to resize it by), which is what our Sunshine sends of a shared window.
+func coverFrame(over, target uintptr) {
+	const swpNoZOrder, swpNoActivate, swpNoOwnerZOrder, dwmwaExtendedFrameBounds = 0x4, 0x10, 0x200, 9
+	var want [4]int32
+	if r, _, _ := procDwmGetWindowAttribute.Call(target, dwmwaExtendedFrameBounds, uintptr(unsafe.Pointer(&want)), unsafe.Sizeof(want)); r != 0 {
+		return
+	}
+	var got [4]int32
+	for range 2 {
+		if procGetWindowRect.Call(over, uintptr(unsafe.Pointer(&got))); got == want {
+			return
+		}
+		procSetWindowPos.Call(over, 0, uintptr(want[0]), uintptr(want[1]), uintptr(want[2]-want[0]), uintptr(want[3]-want[1]),
+			swpNoZOrder|swpNoActivate|swpNoOwnerZOrder)
+	}
+}
+
+// keepFromCapture leaves hwnd out of screenshots and screen recordings (WDA_EXCLUDEFROMCAPTURE,
+// Windows 10 2004 on), or lets it back in.
+func keepFromCapture(hwnd uintptr, out bool) {
+	var affinity uintptr // WDA_NONE
+	if out {
+		affinity = 0x11
+	}
+	procSetDisplayAffinity.Call(hwnd, affinity)
+}
+
+// startHotkeys starts the thread that holds global hotkeys: Windows tells the thread that
+// registered one when it is pressed, so that thread registers them all and waits for word of
+// them. fire runs there. It returns how to register a hotkey or drop it.
+func startHotkeys(fire func(id int)) func(k hotkey, on bool) {
+	const (
+		wmHotkey    = 0x0312
+		wmRegister  = 0x8000 + 1 // WM_APP + 1
+		wmDrop      = 0x8000 + 2
+		modNoRepeat = 0x4000
+	)
+	tid := make(chan uintptr)
+	go func() {
+		runtime.LockOSThread() // for good: the hotkeys belong to this thread
+		var msg struct {       // MSG
+			hwnd           uintptr
+			message        uint32
+			wParam, lParam uintptr
+			time           uint32
+			pt             [2]int32
+			private        uint32
+		}
+		procPeekMessageW.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0, 0) // makes the thread's message queue
+		id, _, _ := procGetCurrentThreadId.Call()
+		tid <- id
+		for {
+			if r, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0); int32(r) <= 0 {
+				return
+			}
+			switch msg.message {
+			case wmHotkey:
+				fire(int(msg.wParam))
+			case wmRegister:
+				procRegisterHotKey.Call(0, msg.wParam, msg.lParam>>16|modNoRepeat, msg.lParam&0xffff)
+			case wmDrop:
+				procUnregisterHotKey.Call(0, msg.wParam)
+			}
+		}
+	}()
+	thread := <-tid
+	return func(k hotkey, on bool) {
+		m := uintptr(wmDrop)
+		if on {
+			m = wmRegister
+		}
+		procPostThreadMessageW.Call(thread, m, uintptr(k.id), uintptr(k.mods)<<16|uintptr(k.vk))
+	}
+}
+
+// setOwner changes the window over stays above and closes with (0: none).
+func setOwner(over, owner uintptr) {
+	procSetWindowLongPtrW.Call(over, ^uintptr(7), owner) // GWLP_HWNDPARENT = -8
+}
+
+// stackOver puts the window over right above target, topmost when target is.
+func stackOver(over, target uintptr) {
+	const (
+		gwlExStyle    = ^uintptr(19) // GWL_EXSTYLE = -20
+		gwHwndPrev    = 3
+		wsExTopmost   = 0x8
+		swpNoSize     = 0x1
+		swpNoMove     = 0x2
+		swpNoActivate = 0x10
+	)
+	topmost := func(h uintptr) bool {
+		ex, _, _ := procGetWindowLongPtrW.Call(h, gwlExStyle)
+		return ex&wsExTopmost != 0
+	}
+	flags := uintptr(swpNoSize | swpNoMove | swpNoActivate)
+	want := topmost(target)
+	if topmost(over) != want {
+		after := ^uintptr(1) // HWND_NOTOPMOST
+		if want {
+			after = ^uintptr(0) // HWND_TOPMOST
+		}
+		procSetWindowPos.Call(over, after, 0, 0, 0, 0, flags)
+	}
+	prev, _, _ := procGetWindow.Call(target, gwHwndPrev)
+	if prev == over {
+		return
+	}
+	if prev != 0 && !want && topmost(prev) {
+		prev = 0 // HWND_TOP: the top of the windows that are not topmost, which is right above target
+	}
+	procSetWindowPos.Call(over, prev, 0, 0, 0, 0, flags)
+}
+
+// windowVisible reports whether hwnd shows (it may still be minimized or covered).
+func windowVisible(hwnd uintptr) bool {
+	r, _, _ := procIsWindowVisible.Call(hwnd)
+	return r != 0
 }

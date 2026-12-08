@@ -1,8 +1,13 @@
 package main
 
 import (
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -32,5 +37,40 @@ func TestProcFailed(t *testing.T) {
 	}
 	if p := run(`echo "COVIEW: stream started"; exit 0`); p.failed() {
 		t.Fatal("a window the user closed counts as failed")
+	}
+}
+
+func TestPortTaken(t *testing.T) {
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	freeAddr := free.Addr().String()
+	free.Close()
+	if err := portTaken(freeAddr); err != nil {
+		t.Fatalf("free port: %v", err)
+	}
+
+	for _, tc := range []struct{ body, want string }{
+		{`<?xml version="1.0" encoding="utf-8"?><root status_code="200"><hostname>狼与葡萄酒</hostname></root>`, "「狼与葡萄酒」"},
+		{`<?xml version="1.0" encoding="utf-8"?><root status_code="200"><hostname>CoView 狼与葡萄酒</hostname></root>`, "另一个 CoView"},
+		{`not found`, "被别的程序占用"},
+	} {
+		// Like Sunshine, hold the port on every address: Windows lets another program take all
+		// addresses of a port that something holds on 127.0.0.1 only.
+		l, err := net.Listen("tcp", ":0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, tc.body) }))
+		srv.Listener.Close()
+		srv.Listener = l
+		srv.Start()
+		_, port, _ := net.SplitHostPort(l.Addr().String())
+		err = portTaken(net.JoinHostPort("127.0.0.1", port))
+		srv.Close()
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%q: got %v, want %q", tc.body, err, tc.want)
+		}
 	}
 }

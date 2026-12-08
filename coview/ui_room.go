@@ -218,6 +218,7 @@ func (u *coviewUI) placeholder() {
 			button("换一个窗口", nil, btn).Hidden(func() bool { return !has(bSwitch)() }).OnClick(func() { u.openPicker(true) })
 			button(func() string { return ph().StopLabel }, nil, btnDanger).Hidden(func() bool { return !has(bStop)() }).OnClick(func() { u.act(u.ctrl.StopShare) })
 		})
+		u.sharerButtons()
 		ui.Row().Hidden(func() bool { return ph().Warn == "" }).Style(s.Margin(20, 0, 0, 0), s.MaxWidth(460), s.Gap(10), s.Align(s.Start), s.TextAlign(s.Start),
 			s.Padding(10, 14), s.Radius(10), s.FontSize(13), s.Background(cWarnTint), s.TextColor(cWarnText), s.BorderWidth(1), s.BorderColor(cWarnLine)).Children(func() {
 			icon(icAlert, 18).Style(s.Margin(1, 0, 0, 0))
@@ -277,6 +278,7 @@ func (u *coviewUI) controls() {
 				on := !u.v.Peek().OnTop
 				u.do(func() { u.ctrl.SetOnTop(on) })
 			})
+			u.overlayButtons(playing)
 			embedded := func() bool { return ph().Embedded }
 			focusBtn := ui.ButtonBase().Label("专注观看").Tooltip(func() string {
 				if u.focus.Get() {
@@ -309,6 +311,7 @@ func (u *coviewUI) controls() {
 			iconButton(icX, "关闭画面", false).Hidden(func() bool { return !playing() }).OnClick(func() { u.do(u.ctrl.CloseViewer) })
 		})
 	})
+	u.ctlBar = bar
 	ui.Watch(func() int { return int(u.volume.Get() + .5) }, func(v, _ int) {
 		if v != u.v.Peek().Volume {
 			go u.ctrl.SetVolume(v)
