@@ -173,12 +173,12 @@ func (u *coviewUI) placeholder() {
 	ui.Column().Hidden(func() bool { return ph().Embedded }).Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.TextAlign(s.Center),
 		s.Padding(32), s.Radius(14), s.BorderWidth(1), s.BorderColor(cLine), s.Background(cBg1), s.Overflow(s.Scroll)).Children(func() {
 		ui.Box().Style(s.Width(52), s.Height(52), s.Radius(14), s.Align(s.Center), s.Justify(s.Center), s.Margin(0, 0, 18, 0),
-			s.Background(cSurface2), s.BorderWidth(1), s.BorderColor(cLine), s.TextColor(cText2),
+			s.Background(cSurface2), s.BorderWidth(1), s.BorderColor(cLine), s.TextColor(cText2), ui.Animate(quick),
 			s.When(func() bool { return ph().Live }, s.Background(cLiveTint), s.BorderColor(cLiveLine), s.TextColor(cLiveText))).Children(func() {
 			ui.Show(func() bool { return ph().Busy }, func() {
 				ui.Spinner().Style(s.Width(22), s.Height(22))
 			}, func() {
-				ui.Icon(func() *ui.SVG { return ph().Icon }).Style(s.Width(24), s.Height(24))
+				ui.Icon(func() *ui.SVG { return ph().Icon }).Style(s.Width(24), s.Height(24)).ContentTransition(swap)
 			})
 		})
 		ui.Show(func() bool { return ph().Live }, func() {
@@ -187,8 +187,9 @@ func (u *coviewUI) placeholder() {
 				ui.Text("你正在共享")
 			})
 		})
-		ui.Text(func() string { return ph().Title }).Style(s.FontSize(18), s.FontWeight(s.Semibold), s.MaxWidth(520))
-		ui.Text(func() string { return ph().Text }).Hidden(func() bool { return ph().Text == "" }).Style(s.Margin(6, 0, 0, 0), s.TextColor(cText2), s.MaxWidth(460))
+		// each step of a share says what it waits for; one step's words crossfade into the next's
+		ui.Text(func() string { return ph().Title }).Style(s.FontSize(18), s.FontWeight(s.Semibold), s.LetterSpacing(-.2), s.MaxWidth(520)).ContentTransition(swap)
+		ui.Text(func() string { return ph().Text }).Hidden(func() bool { return ph().Text == "" }).Style(s.Margin(6, 0, 0, 0), s.TextColor(cText2), s.MaxWidth(460)).ContentTransition(swap)
 		ui.Show(func() bool { return len(viewers.Get()) > 0 }, func() {
 			ui.Row().Style(s.Margin(14, 0, 0, 0)).Children(func() {
 				ui.For(func() []Member {
@@ -197,7 +198,7 @@ func (u *coviewUI) placeholder() {
 				}, func(m Member) string { return m.ID }, func(m Member) {
 					avatar(func() string { return m.Name }, 26, u.pic(func() string { return m.Avatar })).Style(s.Margin(0, -6, 0, 0), s.BorderWidth(2), s.BorderColor(cBg1))
 				})
-				ui.Text(func() string { return itoa(len(viewers.Get())) + " 人正在观看" }).Style(s.Margin(0, 0, 0, 16), muted)
+				ui.Text(func() string { return itoa(len(viewers.Get())) + " 人正在观看" }).Style(s.Margin(0, 0, 0, 16), muted, tnum).ContentTransition(count)
 			})
 		})
 		ui.Row().Hidden(func() bool { return ph().Buttons == 0 }).Style(s.Wrap(true), s.Justify(s.Center), s.Gap(10), s.Margin(22, 0, 0, 0), s.MaxWidth(s.Fill)).Children(func() {
@@ -264,10 +265,10 @@ func (u *coviewUI) controls() {
 						return icMute
 					}
 					return icVol
-				}).Style(s.Width(18), s.Height(18))
+				}).Style(s.Width(18), s.Height(18)).ContentTransition(swap)
 			})
 			ui.Slider(u.volume, 0, 100).Label("观看音量").Style(s.Width(88), s.Margin(0, 6))
-			ui.Text(func() string { return itoa(int(u.volume.Get() + .5)) }).Style(s.Width(22), s.FontSize(12), s.TextColor(cText3), s.TextAlign(s.End))
+			ui.Text(func() string { return itoa(int(u.volume.Get() + .5)) }).Style(s.Width(24), s.FontSize(12), s.TextColor(cText3), s.TextAlign(s.End), tnum)
 		})
 		playing := func() bool { return ph().Playing }
 		ui.Box().Hidden(func() bool { return !playing() }).Style(s.Width(1), s.Height(20), s.Background(cLine2), s.Margin(0, 4))
@@ -292,7 +293,7 @@ func (u *coviewUI) controls() {
 						return icUnfocus
 					}
 					return icFocus
-				}).Style(s.Width(18), s.Height(18))
+				}).Style(s.Width(18), s.Height(18)).ContentTransition(swap)
 			})
 			chatBtn := ui.ButtonBase().Label("聊天").Tooltip(func() string {
 				if n := u.unread(); n > 0 {
@@ -302,9 +303,13 @@ func (u *coviewUI) controls() {
 			}).Hidden(func() bool { return !u.focus.Get() }).Style(iconBtn).OnClick(func() { u.focus.Set(false) })
 			chatBtn.Children(func() {
 				icon(icChat, 18)
-				ui.Text(func() string { return itoa(min(u.unread(), 99)) }).Hidden(func() bool { return u.unread() == 0 }).
-					Style(s.Position(s.Absolute), s.Top(3), s.Right(2), s.Height(16), s.MinWidth(16), s.Padding(0, 4), s.Radius(8),
-						s.FontSize(10.5), s.FontWeight(s.Semibold), s.TextAlign(s.Center), s.LineHeight(16.0/10.5), s.Background(cAccent), s.TextColor(s.Hex("#ffffff")))
+				// the count pops in with the first message, and rolls as more come
+				ui.Show(func() bool { return u.unread() > 0 }, func() {
+					ui.Text(func() string { return itoa(min(u.unread(), 99)) }).ContentTransition(count).
+						Style(s.Position(s.Absolute), s.Top(3), s.Right(2), s.Height(16), s.MinWidth(16), s.Padding(0, 4), s.Radius(8),
+							s.FontSize(10.5), s.FontWeight(s.Semibold), s.TextAlign(s.Center), s.LineHeight(16.0/10.5), s.Background(cAccent), s.TextColor(s.Hex("#ffffff")), tnum,
+							ui.Animate(pop), s.Enter(s.Opacity(0), s.Scale(.9)), s.Exit(s.Opacity(0), s.Scale(.9)))
+				})
 			})
 			iconButton(icPopout, "弹出为独立窗口", false).Hidden(func() bool { return !embedded() }).OnClick(func() { u.act(func() error { return u.ctrl.SetEmbed(false) }) })
 			iconButton(icFullscreen, "全屏（F，Esc 退出）", false).Hidden(func() bool { return !embedded() }).OnClick(func() { u.setFull(true) })
@@ -312,11 +317,6 @@ func (u *coviewUI) controls() {
 		})
 	})
 	u.ctlBar = bar
-	ui.Watch(func() int { return int(u.volume.Get() + .5) }, func(v, _ int) {
-		if v != u.v.Peek().Volume {
-			go u.ctrl.SetVolume(v)
-		}
-	})
 }
 
 // side: the invite (the owner's, and members' while the owner lets them invite) and who is in the
@@ -333,7 +333,8 @@ func (u *coviewUI) side(stacked func() bool) {
 			u.versionNotice()
 			ui.Show(func() bool { return u.v.Get().IsOwner }, u.invite)
 			ui.Show(func() bool { v := u.v.Get(); return !v.IsOwner && v.Passcode != "" }, u.invite) // a member's, folded at first
-			u.voiceBar()
+			// (each a column of its own: folded, its panel leaves no gap of the side's behind)
+			u.soundSection()
 			ui.Column().Children(func() {
 				ui.Row().Style(h3, s.Gap(6), s.Margin(0, 0, 8, 0)).Children(func() {
 					ui.Text("成员")
@@ -342,7 +343,7 @@ func (u *coviewUI) side(stacked func() bool) {
 							return itoa(len(r.Members))
 						}
 						return ""
-					})
+					}).Style(tnum).ContentTransition(count)
 				})
 				u.members()
 			})
@@ -359,14 +360,23 @@ func (u *coviewUI) invite() {
 	if !u.v.Peek().IsOwner {
 		open = ui.NewSignal(false)
 	}
+	ui.Column().Children(func() { u.inviteBody(open) })
+	if open == u.inviteOpen {
+		ui.Watch(u.inviteOpen.Get, func(open, _ bool) { go u.ctrl.setPref(func(p *Prefs) { p.InviteShut = !open }) })
+	}
+}
+
+func (u *coviewUI) inviteBody(open *ui.Signal[bool]) {
 	co := ui.CollapsibleBase(open)
 	co.Trigger.Label("邀请朋友").Style(s.Justify(s.SpaceBetween), s.Padding(4, 6), s.Margin(-4, -6, 4, -6), s.Radius(6), s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(cSurface2))).Children(func() {
+		ui.Animate(quick), s.Hover(s.Background(cSurface2))).Children(func() {
 		ui.Text("邀请朋友").Style(h3)
-		icon(icChevron, 14).Style(s.TextColor(cText3), ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 200 * time.Millisecond, Ease: easeUI}}),
+		// the chevron turns as the panel opens, on the same curve
+		icon(icChevron, 14).Style(s.TextColor(cText3), ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 220 * time.Millisecond, Ease: easeUI}}),
 			s.When(open, s.Rotate(180)))
 	})
-	co.Panel(func(ui.Element) {
+	co.Panel(func(panel ui.Element) {
+		panel.Style(unfold)
 		ui.Column().Style(s.Gap(12), s.Padding(14), s.Radius(12), s.Background(cSurface), s.BorderWidth(1), s.BorderColor(cLine)).Children(func() {
 			ui.Column().Children(func() {
 				ui.Text("口令").Style(hint, s.Margin(0, 0, 6, 0))
@@ -392,15 +402,29 @@ func (u *coviewUI) invite() {
 					})
 				})
 			})
-			button(func() string {
+			// copied: the label and its icon change in place, and the button goes green for a moment
+			ui.ButtonBase().Label(func() string {
 				if u.copied.Get() {
 					return "已复制，发给朋友吧"
 				}
 				return "复制邀请（地址和口令）"
-			}, nil, btn, s.Width(s.Fill), s.When(u.copied, s.TextColor(cOkText))).OnClick(func() {
+			}).Style(btn, s.Width(s.Fill), s.When(u.copied, s.TextColor(cOkText))).OnClick(func() {
 				u.c.WriteClipboard(inviteText(u.v.Peek()))
 				u.copied.Set(true)
 				u.c.After(2*time.Second, func() { u.copied.Set(false) })
+			}).Children(func() {
+				ui.Icon(func() *ui.SVG {
+					if u.copied.Get() {
+						return icCheck
+					}
+					return icCopy
+				}).Style(s.Width(16), s.Height(16)).ContentTransition(swap)
+				ui.Text(func() string {
+					if u.copied.Get() {
+						return "已复制，发给朋友吧"
+					}
+					return "复制邀请（地址和口令）"
+				}).Style(ellips).ContentTransition(swap)
 			})
 			ui.Show(func() bool { return u.v.Get().IsOwner }, func() {
 				u.roomSwitch("允许所有成员共享", func(r *RoomState) bool { return r.AllowAll }, u.ctrl.SetAllowAll)
@@ -410,9 +434,6 @@ func (u *coviewUI) invite() {
 			})
 		})
 	})
-	if open == u.inviteOpen {
-		ui.Watch(u.inviteOpen.Get, func(open, _ bool) { go u.ctrl.setPref(func(p *Prefs) { p.InviteShut = !open }) })
-	}
 }
 
 // roomSwitch is one of the owner's room settings: on as the room has it, and set by a flip.
@@ -431,57 +452,82 @@ func (u *coviewUI) roomSwitch(name string, get func(*RoomState) bool, set func(b
 }
 
 func (u *coviewUI) members() {
-	list := ui.NewMemoFunc(func() []Member {
+	// the rows are kept by who they show, not by what (a row For makes anew whenever its member's
+	// stats change would come in again every half second): each shows its member as they are now
+	ids := ui.NewMemoFunc(func() []string {
+		var out []string
 		if r := u.v.Get().Room; r != nil {
-			return r.Members
+			for _, m := range r.Members {
+				out = append(out, m.ID)
+			}
 		}
-		return nil
-	}, slices.Equal[[]Member])
+		return out
+	}, slices.Equal[[]string])
 	ui.Column().Style(s.Gap(2)).Children(func() {
-		ui.For(list, func(m Member) string { return m.ID }, func(m Member) {
-			sharing := func() bool { r := u.v.Get().Room; return r != nil && r.Share != nil && r.Share.MemberID == m.ID }
+		ui.For(ids, func(id string) string { return id }, func(id string) {
+			sharing := func() bool { r := u.v.Get().Room; return r != nil && r.Share != nil && r.Share.MemberID == id }
 			owner := func() bool { return u.v.Get().IsOwner }
 			revealed := s.Of(s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)), ui.Animate(quick))
-			ui.Row().Group().Style(s.Gap(10), s.Padding(7, 8), s.Radius(10), s.Hover(s.Background(cSurface)), ui.Animate(quick)).Children(func() {
-				u.voiceRing(m.ID, func() { avatar(func() string { return m.Name }, 30, u.pic(func() string { return m.Avatar })) })
-				ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-					ui.Row().Style(s.Gap(6)).Children(func() {
-						ui.Text(m.Name).Style(ellips, s.FontWeight(s.Medium))
-						if m.Owner {
-							ui.Text("房主").Style(tag)
-						}
-						ui.Show(func() bool { r := u.v.Get().Room; return r != nil && r.You == m.ID }, func() { ui.Text("你").Style(tag) })
-						voiceMark(m)
-						ui.Show(func() bool { return versionLess(m.Version, newestIn(u.v.Get().Room)) }, func() {
-							ui.Text("旧版本").Style(tag, s.Background(cWarnTint), s.TextColor(cWarnText)).Tooltip("CoView " + firstNonEmpty(m.Version, "0.2.2 或更早") + "，请提醒 TA 更新")
-						})
-					})
-					switch {
-					case m.Stats != "": // frame rate and latency fit the row; the rest of the stats are in the tooltip
-						parts := strings.Split(m.Stats, " · ")
-						ui.Text(strings.Join(parts[:min(2, len(parts))], " · ")).Style(ellips, s.FontSize(12), s.TextColor(cText3)).Tooltip(m.Stats)
-					case m.Bio != "": // while not watching: the bio, whole in the tooltip
-						ui.Text(m.Bio).Style(ellips, s.FontSize(12), s.TextColor(cText3)).Tooltip(m.Bio)
+			var last Member
+			member := func() Member {
+				if r := u.v.Get().Room; r != nil {
+					if i := slices.IndexFunc(r.Members, func(m Member) bool { return m.ID == id }); i >= 0 {
+						last = r.Members[i]
 					}
-				})
-				ui.Show(sharing, func() {
-					ui.Row().Style(tagLive).Children(func() {
-						liveDot(6)
-						ui.Text("共享中")
-					})
-				})
-				ui.Show(func() bool { v := u.v.Get(); return m.Voice && v.Voice.On && v.Room != nil && v.Room.You != m.ID }, func() {
-					u.volumeButton(m, revealed)
-				})
-				if !m.Owner {
-					ui.Show(func() bool { return owner() && sharing() }, func() {
-						iconButton(icStop, "强制停止共享", true).Style(revealed, s.Hover(s.TextColor(cDanger))).OnClick(func() { u.act(u.ctrl.StopShare) })
-					})
-					ui.Show(owner, func() {
-						iconButton(icKick, "移出房间", true).Style(revealed, s.Hover(s.TextColor(cDanger))).OnClick(func() { u.kick.Set(m) })
-					})
 				}
+				return last // as they were, while their row folds away
+			}
+			// someone joining opens their row, someone leaving folds it away; the room's first
+			// members come with it, unanimated
+			ui.Column().Style(unfold).Children(func() {
+				ui.DynamicOn(member, func(m Member) { u.memberRow(m, sharing, owner, revealed) })
 			})
 		})
+	})
+}
+
+func (u *coviewUI) memberRow(m Member, sharing, owner func() bool, revealed s.Attr) {
+	ui.Row().Group().Style(s.Gap(10), s.Padding(7, 8), s.Radius(10), s.Hover(s.Background(cSurface)), ui.Animate(quick)).Children(func() {
+		u.voiceRing(m.ID, func() { avatar(func() string { return m.Name }, 30, u.pic(func() string { return m.Avatar })) })
+		ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+			ui.Row().Style(s.Gap(6)).Children(func() {
+				ui.Text(m.Name).Style(ellips, s.FontWeight(s.Medium))
+				if m.Owner {
+					ui.Text("房主").Style(tag)
+				}
+				ui.Show(func() bool { r := u.v.Get().Room; return r != nil && r.You == m.ID }, func() { ui.Text("你").Style(tag) })
+				voiceMark(m)
+				ui.Show(func() bool { return versionLess(m.Version, newestIn(u.v.Get().Room)) }, func() {
+					ui.Text("旧版本").Style(tag, s.Background(cWarnTint), s.TextColor(cWarnText)).Tooltip("CoView " + firstNonEmpty(m.Version, "0.2.2 或更早") + "，请提醒 TA 更新")
+				})
+			})
+			switch {
+			case m.Stats != "": // frame rate and latency fit the row; the rest of the stats are in the tooltip
+				parts := strings.Split(m.Stats, " · ")
+				ui.Text(strings.Join(parts[:min(2, len(parts))], " · ")).Style(ellips, s.FontSize(12), s.TextColor(cText3)).Tooltip(m.Stats)
+			case m.Bio != "": // while not watching: the bio, whole in the tooltip
+				ui.Text(m.Bio).Style(ellips, s.FontSize(12), s.TextColor(cText3)).Tooltip(m.Bio)
+			}
+		})
+		ui.Show(sharing, func() {
+			ui.Row().Style(tagLive).Children(func() {
+				liveDot(6)
+				ui.Text("共享中")
+			})
+		})
+		ui.Show(func() bool { v := u.v.Get(); return v.Sound.Sfx.Can && v.Room != nil && v.Room.You != m.ID }, func() {
+			u.sfxMuteButton(m, revealed)
+		})
+		ui.Show(func() bool { v := u.v.Get(); return m.Voice && v.Voice.On && v.Room != nil && v.Room.You != m.ID }, func() {
+			u.volumeButton(m, revealed)
+		})
+		if !m.Owner {
+			ui.Show(func() bool { return owner() && sharing() }, func() {
+				iconButton(icStop, "强制停止共享", true).Style(revealed, s.Hover(s.TextColor(cDanger))).OnClick(func() { u.act(u.ctrl.StopShare) })
+			})
+			ui.Show(owner, func() {
+				iconButton(icKick, "移出房间", true).Style(revealed, s.Hover(s.TextColor(cDanger))).OnClick(func() { u.kick.Set(m) })
+			})
+		}
 	})
 }

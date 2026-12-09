@@ -49,9 +49,9 @@ $GoLicenses = New-Item -ItemType Directory -Force -Path (Join-Path $Licenses 'go
 Copy-Item (Join-Path $GoRoot 'LICENSE') "$GoLicenses\Go-LICENSE.txt"
 foreach ($m in $GoModules) {
     $path, $dir = $m -split '\|', 2
-    $files = Get-ChildItem -LiteralPath $dir -File | Where-Object Name -Match '^(LICEN[CS]E|COPYING|NOTICE)'
+    $files = Get-ChildItem -LiteralPath $dir -File | Where-Object Name -Match '^(UNLICENSE|LICEN[CS]E|COPYING|NOTICE)'
     if (-not $files) { throw "no license file in the Go module $path" }
-    foreach ($f in $files) { Copy-Item $f.FullName (Join-Path $GoLicenses (($path -replace '/', '_') + '-' + $f.BaseName + '.txt')) }
+    foreach ($f in $files) { Copy-Item $f.FullName (Join-Path $GoLicenses (($path -replace '/', '_') + '-' + $f.Name + '.txt')) }
 }
 
 Write-Host "[3/3] mygo build ${MyGoVersion}: compile CoView.exe and make the installer"

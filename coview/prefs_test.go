@@ -2,20 +2,21 @@ package main
 
 import (
 	"net"
+	"reflect"
 	"slices"
 	"testing"
 )
 
 func TestPrefsRoundTrip(t *testing.T) {
 	dir := t.TempDir()
-	if p := readPrefs(dir); p != (Prefs{}) {
+	if p := readPrefs(dir); !reflect.DeepEqual(p, Prefs{}) {
 		t.Fatalf("no file: got %+v", p)
 	}
 	want := Prefs{Nick: "小明", JoinAddr: "100.64.0.3", ShareApp: "vlc.exe", ShareTitle: "电影"}
 	if err := writePrefs(dir, want); err != nil {
 		t.Fatal(err)
 	}
-	if got := readPrefs(dir); got != want {
+	if got := readPrefs(dir); !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
 }

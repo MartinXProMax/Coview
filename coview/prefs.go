@@ -19,6 +19,7 @@ type Prefs struct {
 	Theme      string        `json:"theme"`      // 外观: "" follows Windows, or light or dark
 	InviteShut bool          `json:"inviteShut"` // the owner folded the invite card away
 	Voice      VoicePrefs    `json:"voice"`
+	Sound      SoundPrefs    `json:"sound"` // the sound console's (sound.go)
 	Danmaku    DanmakuPrefs  `json:"danmaku"`
 	Pen        PenPrefs      `json:"pen"`
 	ShareBar   SharebarPrefs `json:"shareBar"`

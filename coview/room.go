@@ -50,6 +50,14 @@ const (
 	featureInkDelta = "ink-delta"
 )
 
+// featureMusic: the owner's CoView takes members who only listen (POST /voice listen, talk) and
+// passes one member's music on to everyone connected (POST /music), 0.4.0 on. Members must not
+// send music to an owner without it, whose SFU would pass it on as their voice.
+const featureMusic = "music"
+
+// maxMusicTitle is how long a song's title may be, in characters.
+const maxMusicTitle = 200
+
 // Member is one CoView in the room. Cert is its identity: the sharer's Sunshine trusts
 // every member's cert, and viewers pin the sharer's cert, so nobody pairs with a PIN.
 type Member struct {
@@ -116,6 +124,17 @@ type RoomState struct {
 	Features []string `json:"features,omitempty"`
 	// Chat is the messages after the caller's ChatAfter, at most chatBatch of the newest.
 	Chat []ChatMessage `json:"chat,omitempty"`
+	// Music is what plays in the room, nil while nothing does; never before 0.4.0.
+	Music *Music `json:"music,omitempty"`
+}
+
+// Music is the room's background music: one member, the DJ, plays it and its CoView sends it
+// on its voice connection, which the owner's SFU passes on to everyone connected.
+type Music struct {
+	DJ    string `json:"dj"`    // the member playing it
+	Title string `json:"title"` // what plays now, as the DJ names it
+	// Seq changes whenever someone else starts playing, so a DJ who was taken over knows to stop.
+	Seq int `json:"seq"`
 }
 
 // Room is the owner's in-memory room service.
@@ -135,16 +154,19 @@ type Room struct {
 	chatSeq     int                    // the last message's Seq
 	sent        map[string][]time.Time // when each member last sent chat, for chatBurst
 	voice       *voice.SFU             // passes the voice on; nil if this room has none
+	music       *Music                 // what plays, nil for nothing
+	musicSeq    int                    // the last Music.Seq
 	closed      bool                   // the owner closed it: every request hears closedMsg
 	told        map[string]bool        // members who heard it closed, by ID
 	ink         roomInk                // the pen's strokes over the picture (ink.go)
+	sfx         roomSfx                // the sound effects members played (sfx.go)
 	now         func() time.Time
 }
 
 func NewRoom(name string, allowAll bool) *Room {
 	n, _ := rand.Int(rand.Reader, big.NewInt(1000000))
 	return &Room{name: name, passcode: fmt.Sprintf("%06d", n.Int64()), allowAll: allowAll, allowInvite: true, banned: map[string]bool{},
-		avatars: map[string][]byte{}, sent: map[string][]time.Time{}, told: map[string]bool{}, ink: newRoomInk(), now: time.Now}
+		avatars: map[string][]byte{}, sent: map[string][]time.Time{}, told: map[string]bool{}, ink: newRoomInk(), sfx: newRoomSfx(), now: time.Now}
 }
 
 func (r *Room) Passcode() string { return r.passcode }
@@ -162,7 +184,18 @@ func (r *Room) VoiceGone(id string) {
 	defer r.mu.Unlock()
 	for _, m := range r.members {
 		if m.ID == id {
-			m.Voice = false
+			m.Voice, m.Slot = false, 0
+		}
+	}
+	// its music stays on: its CoView dials again, and the music goes on as the SFU still has it the DJ
+}
+
+// stopMusic ends the music if member id plays it. Call with r.mu held.
+func (r *Room) stopMusic(id string) {
+	if r.music != nil && r.music.DJ == id {
+		r.music = nil
+		if r.voice != nil {
+			r.voice.SetDJ("")
 		}
 	}
 }
@@ -352,10 +385,12 @@ func (r *Room) prune() {
 		}
 		r.note(m.Name + " 离开了房间") // its share ending goes without saying
 		delete(r.sent, m.ID)
+		delete(r.sfx.sent, m.ID)
 		r.ink.drop(func(e *inkEntry) bool { return e.From == m.ID })
-		if r.voice != nil && m.Voice {
-			r.voice.Leave(m.ID)
+		if r.voice != nil {
+			r.voice.Leave(m.ID) // talking or only listening
 		}
+		r.stopMusic(m.ID)
 		if r.share != nil && r.share.MemberID == m.ID {
 			r.share = nil
 		}
@@ -387,7 +422,11 @@ func (r *Room) state(you *Member) RoomState {
 		s.Invite = &Invite{Passcode: r.passcode, Addrs: slices.Clone(r.addrs)}
 	}
 	if r.voice != nil {
-		s.Features = append(s.Features, featureVoice)
+		s.Features = append(s.Features, featureVoice, featureMusic, featureSfx)
+	}
+	if r.music != nil {
+		mu := *r.music
+		s.Music = &mu
 	}
 	for _, m := range r.members {
 		s.Members = append(s.Members, *m)
@@ -416,9 +455,12 @@ type roomRequest struct {
 	ChatAfter *int   `json:"chatAfter,omitempty"`
 	Text      string `json:"text,omitempty"`    // chat: the message
 	Danmaku   bool   `json:"danmaku,omitempty"` // chat: send it over the picture too
-	// voice: Action join (with Offer, the caller's WebRTC offer), leave or mute; Muted for join and mute
-	Offer string `json:"offer,omitempty"`
-	Muted bool   `json:"muted,omitempty"`
+	// voice: Action join (with Offer, the caller's WebRTC offer), leave or mute; Muted for join and mute.
+	// From 0.4.0 also talk (take a slot, with Muted) and listen (give it back, staying connected),
+	// and Listen on join: connect only to hear the room, music above all.
+	Offer  string `json:"offer,omitempty"`
+	Muted  bool   `json:"muted,omitempty"`
+	Listen bool   `json:"listen,omitempty"`
 }
 
 // voiceAnswer is what POST /voice answers a join with.
@@ -430,7 +472,7 @@ type voiceAnswer struct {
 // jpegBytes is an answer sent as the picture itself rather than as JSON.
 type jpegBytes []byte
 
-// Handler serves the room API: POST /join, /state (also the heartbeat), /share, /chat, /voice, /ink, /avatar, /leave;
+// Handler serves the room API: POST /join, /state (also the heartbeat), /share, /chat, /voice, /music, /sfx, /ink, /avatar, /leave;
 // and GET /owner-avatar, which needs no passcode: lobbies around show it with the room, as they show the owner's name.
 func (r *Room) Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -522,6 +564,8 @@ func (r *Room) Handler() http.Handler {
 		return r.state(m), 0, ""
 	}))
 	mux.HandleFunc("POST /voice", r.serveVoice)
+	mux.HandleFunc("POST /music", r.withMember(r.serveMusic))
+	mux.HandleFunc("POST /sfx", r.serveSfx)
 	mux.HandleFunc("POST /ink", r.serveInk)
 	mux.HandleFunc("POST /avatar", r.withMember(func(m *Member, in roomRequest) (any, int, string) {
 		if b, ok := r.avatars[in.Hash]; ok {
@@ -563,13 +607,26 @@ func (r *Room) serveVoice(w http.ResponseWriter, req *http.Request) {
 		r.mu.Unlock()
 		http.Error(w, "房主的 CoView 没有开启语音", http.StatusConflict)
 		return
-	case in.Action == "leave" || in.Action == "mute":
+	case in.Action == "leave" || in.Action == "mute" || in.Action == "talk" || in.Action == "listen":
 		m.seen = r.now()
-		if in.Action == "leave" {
+		switch in.Action {
+		case "leave":
 			sfu.Leave(m.ID)
-			m.Voice, m.Muted = false, false
-		} else {
+			m.Voice, m.Slot, m.Muted = false, 0, false
+			r.stopMusic(m.ID)
+		case "mute":
 			m.Muted = in.Muted
+		case "talk":
+			slot, err := sfu.Talk(m.ID, true)
+			if err != nil {
+				r.mu.Unlock()
+				voiceError(w, err)
+				return
+			}
+			m.Voice, m.Slot, m.Muted = true, slot, in.Muted
+		case "listen":
+			sfu.Talk(m.ID, false)
+			m.Voice, m.Slot, m.Muted = false, 0, false
 		}
 		st := r.state(m)
 		r.mu.Unlock()
@@ -583,7 +640,7 @@ func (r *Room) serveVoice(w http.ResponseWriter, req *http.Request) {
 	id := m.ID
 	r.mu.Unlock()
 
-	answer, slot, err := sfu.Join(id, in.Offer)
+	answer, slot, err := sfu.Join(id, in.Offer, !in.Listen)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	m = r.byToken(in.Token)
@@ -593,15 +650,67 @@ func (r *Room) serveVoice(w http.ResponseWriter, req *http.Request) {
 			sfu.Leave(id)
 		}
 		http.Error(w, "你已不在房间里", http.StatusUnauthorized)
-	case errors.Is(err, voice.ErrFull):
-		http.Error(w, "语音人数已满（最多 "+strconv.Itoa(voice.Slots)+" 人）", http.StatusConflict)
 	case err != nil:
-		http.Error(w, "语音连接没建立："+err.Error(), http.StatusInternalServerError)
+		voiceError(w, err)
 	default:
 		m.seen = r.now()
-		m.Voice, m.Slot, m.Muted = true, slot, in.Muted
+		if in.Listen {
+			m.Voice, m.Slot, m.Muted = false, 0, false
+		} else {
+			m.Voice, m.Slot, m.Muted = true, slot, in.Muted
+		}
 		json.NewEncoder(w).Encode(voiceAnswer{answer, slot})
 	}
+}
+
+// voiceError answers a failed join or talk.
+func voiceError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, voice.ErrFull):
+		http.Error(w, "语音人数已满（最多 "+strconv.Itoa(voice.Slots)+" 人说话）", http.StatusConflict)
+	case errors.Is(err, voice.ErrNotJoined):
+		http.Error(w, "语音还没连上", http.StatusConflict)
+	default:
+		http.Error(w, "语音连接没建立："+err.Error(), http.StatusInternalServerError)
+	}
+}
+
+// serveMusic is POST /music: Action play (with Title) makes the caller the room's DJ, taking over
+// from whoever played before; title names what it plays now; stop ends its music (or anyone's, for
+// the owner). The DJ sends the music itself on its voice connection, so it must have one.
+func (r *Room) serveMusic(m *Member, in roomRequest) (any, int, string) {
+	title := cleanText(in.Title, maxMusicTitle)
+	switch in.Action {
+	case "play":
+		switch {
+		case r.voice == nil:
+			return nil, http.StatusConflict, "房主的 CoView 没有开启语音"
+		case !m.Owner && !r.allowAll:
+			return nil, http.StatusForbidden, "房主只允许自己放音乐"
+		}
+		if _, ok := r.voice.Slot(m.ID); !ok {
+			return nil, http.StatusConflict, "语音还没连上"
+		}
+		if r.music == nil || r.music.DJ != m.ID {
+			r.musicSeq++
+			r.music = &Music{DJ: m.ID, Seq: r.musicSeq}
+			r.voice.SetDJ(m.ID)
+			r.note(m.Name + " 开始放音乐")
+		}
+		r.music.Title = title
+	case "title":
+		if r.music == nil || r.music.DJ != m.ID {
+			return nil, http.StatusConflict, "你没有在放音乐"
+		}
+		r.music.Title = title
+	case "stop":
+		if r.music != nil && (r.music.DJ == m.ID || m.Owner) {
+			r.stopMusic(r.music.DJ)
+		}
+	default:
+		return nil, http.StatusBadRequest, "unknown action"
+	}
+	return r.state(m), 0, ""
 }
 
 // tell notes that m (if a member) heard that the room closed. Call with r.mu held.

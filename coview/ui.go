@@ -22,7 +22,7 @@ type coviewUI struct {
 	v         *ui.Signal[View]   // the last State
 	errMsg    *ui.Signal[string] // the last action's error
 	shut      *ui.Signal[string] // the message the user closed, so it stays closed
-	settings  *ui.Signal[bool]   // the settings drawer is open
+	settings  *ui.Signal[bool]   // the settings window is open
 	focus     *ui.Signal[bool]   // 专注观看: just the picture and its controls
 	full      *ui.Signal[bool]   // the picture fills the screen
 	kick      *ui.Signal[Member] // asking whether to remove this member
@@ -61,6 +61,7 @@ type coviewUI struct {
 	profileUI
 	chatUI
 	voiceUI
+	soundUI
 }
 
 func (u *coviewUI) view() {
@@ -81,12 +82,20 @@ func (u *coviewUI) view() {
 	u.volume = ui.NewSignal(100.0)
 	u.beforeMute = 100
 	u.ph = ui.NewMemo(func() phase { return phaseOf(u.v.Get()) })
+	// the watching volume, from the bar under the picture, the mixer or the settings: saved once
+	// the state is in, so the 100 it starts at never overwrites the volume saved
+	ui.Watch(func() int { return int(u.volume.Get() + .5) }, func(v, _ int) {
+		if cur := u.v.Peek(); cur.Hostname != "" && v != cur.Volume {
+			go u.ctrl.SetVolume(v)
+		}
+	})
 	u.initSettings(p)
 	u.initUpdates()
 	u.initProfile(p)
 	u.initChat()
 	u.initVoice()
 	u.initOverlay(p)
+	u.initSound(p) // after the overlay's: the effects' keys are hotkeys as the pen's
 
 	u.poll()
 	u.scan()
@@ -95,16 +104,23 @@ func (u *coviewUI) view() {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		u.header()
 		ui.Box().Style(s.Grow(1), s.MinHeight(0)).Children(func() {
-			ui.Show(func() bool { return u.v.Get().InRoom }, u.room, u.lobby)
+			// the room and the lobby take each other's place in a short fade, so entering or leaving a
+			// room never flashes; the one going goes at once
+			ui.Show(func() bool { return u.v.Get().InRoom }, func() {
+				ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), sceneIn).Children(u.room)
+			}, func() {
+				ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), sceneIn).Children(u.lobby)
+			})
 		})
 	})
-	u.drawer()
+	u.settingsDialog()
 	u.toast()
 	u.pickerDialog()
 	u.kickDialog()
 	u.updateDialog()
 	u.cropDialog()
 	u.closeDialog()
+	u.libraryDialog()
 	u.shortcuts()
 	u.watchStage()
 	u.watchAvatars()
@@ -214,12 +230,13 @@ func (u *coviewUI) header() {
 					return "正在连接房间…"
 				}).Style(ellips, s.FontWeight(s.Semibold))
 				ui.Show(func() bool { return u.v.Get().Room != nil }, func() {
-					ui.Text(func() string { return itoa(len(u.v.Get().Room.Members)) + " 人" }).Style(tag)
+					ui.Text(func() string { return itoa(len(u.v.Get().Room.Members)) + " 人" }).Style(tag, tnum).ContentTransition(count)
 				})
 			})
 		})
 		ui.Show(func() bool { ph := u.ph.Get(); return ph.LivePill != "" && u.c.Size().Get().Width >= 600 }, func() {
-			ui.Row().Style(s.Gap(8), s.Height(26), s.Padding(0, 10), s.Radius(13), s.FontSize(12.5), s.Background(cLiveTint), s.TextColor(cLiveText), s.NoShrink(true)).Children(func() {
+			ui.Row().Style(s.Gap(8), s.Height(26), s.Padding(0, 10), s.Radius(13), s.FontSize(12.5), s.Background(cLiveTint), s.TextColor(cLiveText), s.NoShrink(true),
+				ui.Animate(pop), s.Enter(s.Opacity(0), s.Scale(.96)), s.Exit(s.Opacity(0), s.Scale(.98))).Children(func() {
 				liveDot(7)
 				ui.Text(func() string { return u.ph.Get().LivePill }).Style(s.NoWrap(true))
 			})
@@ -234,7 +251,7 @@ func (u *coviewUI) header() {
 			})
 		}
 		u.updatePill(small)
-		headerButton(func() string { return "设置" }, icSliders, func() { u.settings.Update(func(b bool) bool { return !b }) }, u.settings.Get)
+		headerButton(func() string { return "设置" }, icSliders, func() { u.settings.Set(true) }, func() bool { return false })
 		ui.Show(inRoom, func() {
 			headerButton(func() string {
 				if u.v.Get().IsOwner {
@@ -282,8 +299,9 @@ func (u *coviewUI) toast() {
 				}
 				return s.Of(s.Right(16), s.Width(308), s.Bottom(76)) // above the chat's line to write in
 			}),
-			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 300 * time.Millisecond, Ease: easeUI}}),
-			s.Enter(s.Opacity(0), s.Y(12)), s.Exit(s.Opacity(0))).
+			// in from below and out the same way, faster than it came
+			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 300 * time.Millisecond, Ease: easeUI}, ExitDuration: 180 * time.Millisecond}),
+			s.Enter(s.Opacity(0), s.Y(12), s.Scale(.98)), s.Exit(s.Opacity(0), s.Y(8))).
 			Label("提示").Children(func() {
 			toneIcon(icAlert, toneDanger, 30)
 			ui.Text(msg).Style(s.Grow(1), s.MinWidth(0))
@@ -369,7 +387,7 @@ func (u *coviewUI) setVolume(v float64) {
 }
 
 // watchStage tells the controller where the picture goes, so Moonlight's window sits exactly on
-// the stage, and nowhere while something covers it (the settings over it, a dialog): the native
+// the stage, and nowhere while something covers it (the settings window, a dialog): the native
 // window would hide whatever the view draws there.
 func (u *coviewUI) watchStage() {
 	ui.Effect(func() {
@@ -389,8 +407,7 @@ func (u *coviewUI) watchStage() {
 
 func (u *coviewUI) reportStage() {
 	var r [4]float32
-	covered := u.picker.Peek() || u.kick.Peek() != (Member{}) || u.updateOn.Peek() || u.closeOn.Peek() ||
-		u.settings.Peek() && (u.focus.Peek() || u.c.Size().Peek().Width < 900)
+	covered := u.picker.Peek() || u.kick.Peek() != (Member{}) || u.updateOn.Peek() || u.closeOn.Peek() || u.settings.Peek()
 	if u.v.Peek().InRoom && u.ph.Peek().Embedded && !covered {
 		b := u.stage.LayoutBounds()
 		r = [4]float32{b.X, b.Y, b.W, b.H - u.tipLane(b)}

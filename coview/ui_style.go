@@ -84,10 +84,36 @@ func themes() (light, dark *ui.Theme) {
 
 const mono = "Cascadia Mono, Consolas, monospace"
 
+// Motion, by Emil Kowalski's design-engineering rules (emil-design-eng): curves of our own, strong
+// ease-out for what comes, goes or is pressed, ease-in-out for what moves across the screen, CSS's
+// ease for hovers and colors; under 300 ms but for dialogs; out faster than in; nothing grows from
+// nothing (.96 at least); and nothing moves for a key that is pressed again and again.
 var (
-	quick  = &ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}}
-	easeUI = ui.CubicBezier(.23, 1, .32, 1)
-	press  = &ui.Transition{Animation: ui.Animation{Duration: 160 * time.Millisecond, Ease: easeUI}}
+	easeUI    = ui.CubicBezier(.23, 1, .32, 1)  // strong ease-out: entering, leaving, pressing
+	easeMove  = ui.CubicBezier(.77, 0, .175, 1) // strong ease-in-out: moving on the screen
+	easeHover = ui.CubicBezier(.25, .1, .25, 1) // CSS's ease: hover and color
+	quick     = &ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: easeHover}}
+	press     = &ui.Transition{Animation: ui.Animation{Duration: 160 * time.Millisecond, Ease: easeUI}}
+	// pop brings in and takes away a small mark, as a check or a badge
+	pop = &ui.Transition{Animation: ui.Animation{Duration: 180 * time.Millisecond, Ease: easeUI}, ExitDuration: 120 * time.Millisecond}
+	// popIn is a popover's way in and out: it grows from the button that opened it (MyGo puts a
+	// popover's origin at its edge facing the anchor) and goes faster than it came
+	popIn = s.Of(ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 180 * time.Millisecond, Ease: easeUI}, ExitDuration: 120 * time.Millisecond}),
+		s.Enter(s.Opacity(0), s.Scale(.96)), s.Exit(s.Opacity(0), s.Scale(.98)))
+	// unfold opens a row of a card or a list, moving what is below it, and folds it away faster
+	unfold = s.Of(ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 220 * time.Millisecond, Ease: easeUI}, ExitDuration: 160 * time.Millisecond}),
+		s.Enter(s.Collapse(true), s.Opacity(0)), s.Exit(s.Collapse(true), s.Opacity(0)))
+	// swap changes an icon or a label for another in place: the old shrinks away as the new grows
+	// in, or crossfades
+	swap = ui.ContentTransition{Animation: ui.Animation{Duration: 200 * time.Millisecond, Ease: easeUI}}
+	// count rolls the digits of a number that changes, as a member count
+	count = ui.ContentTransition{Numeric: true, Animation: ui.Animation{Duration: 240 * time.Millisecond, Ease: easeUI}}
+	// scrollGlide scrolls a page to a part chosen in its directory
+	scrollGlide = ui.Animation{Duration: 380 * time.Millisecond, Ease: easeMove}
+	// sceneIn brings in the room or the lobby, as the other goes
+	sceneIn = s.Of(ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 240 * time.Millisecond, Ease: easeUI}}), s.Enter(s.Opacity(0)))
+	// tnum gives digits one width, so that numbers that change do not jitter
+	tnum = s.FontFeatures("tnum")
 
 	// Buttons: scale on press so every click is felt
 	btn = s.Of(s.Height(36), s.Padding(0, 14), s.Gap(8), s.Radius(8), s.BorderWidth(1), s.BorderColor(cLine2),
@@ -164,6 +190,7 @@ var (
 	icPalette = lucide(`<circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/>`)
 	icPlay    = lucide(`<path d="M10 7.75a.75.75 0 0 1 1.142-.638l3.664 2.249a.75.75 0 0 1 0 1.278l-3.664 2.25a.75.75 0 0 1-1.142-.64z"/><path d="M12 17v4"/><path d="M8 21h8"/><rect x="2" y="3" width="20" height="14" rx="2"/>`)
 	icInfo    = lucide(`<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>`)
+	icGear    = lucide(`<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>`)
 )
 
 // Segments of the house segmented control: the chosen one raised on the track.

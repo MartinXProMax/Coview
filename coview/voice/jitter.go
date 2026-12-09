@@ -11,11 +11,14 @@ const (
 )
 
 const (
-	jitterCap     = 64  // packets held at most: 1.28 s
-	jitterMin     = 2   // packets held before a talk spurt starts playing, at least: 40 ms
-	jitterMax     = 8   // ... at most, after packets came late: 160 ms
-	jitterConceal = 3   // packets in a row filled in before the speaker counts as quiet again
-	jitterRelax   = 500 // packets played without one coming late before the wait shortens
+	jitterCap = 64 // packets held at most: 1.28 s
+	jitterMin = 2  // packets held before a talk spurt starts playing, at least: 40 ms
+	jitterMax = 8  // ... at most, after packets came late: 160 ms
+	// Music waits longer: a gap is heard more in a song than in speech, and nobody answers it.
+	musicJitterMin = 5   // 100 ms
+	musicJitterMax = 15  // 300 ms
+	jitterConceal  = 3   // packets in a row filled in before the speaker counts as quiet again
+	jitterRelax    = 500 // packets played without one coming late before the wait shortens
 )
 
 // jitter holds one speaker's packets until they are due, and says what to play every 20 ms. It
@@ -34,9 +37,16 @@ type jitter struct {
 	calm    int // packets played since one came late
 
 	late, lost, dropped int // counts, for stats
+
+	lo, hi int // the least and the most packets it waits for: jitterMin and jitterMax for speech
 }
 
-func newJitter() *jitter { return &jitter{target: jitterMin} }
+func newJitter() *jitter { return &jitter{target: jitterMin, lo: jitterMin, hi: jitterMax} }
+
+// newMusicJitter is a jitter buffer for the room's music, which waits longer.
+func newMusicJitter() *jitter {
+	return &jitter{target: musicJitterMin, lo: musicJitterMin, hi: musicJitterMax}
+}
 
 // push takes a packet that came. payload is kept, so the caller must not reuse it.
 func (j *jitter) push(seq uint16, payload []byte) {
@@ -49,7 +59,7 @@ func (j *jitter) push(seq uint16, payload []byte) {
 		j.late++
 		j.calm = 0
 		if j.playing {
-			j.target = min(j.target+1, jitterMax)
+			j.target = min(j.target+1, j.hi)
 		} else if j.held > 0 { // a talk spurt still waiting to start: an earlier packet
 			j.next = seq
 			break
@@ -103,13 +113,13 @@ func (j *jitter) pop() (playKind, []byte) {
 		}
 		j.playing = true
 	}
-	for j.held > j.target+jitterMin { // too far behind: catch up
+	for j.held > j.target+j.lo { // too far behind: catch up
 		if _, ok := j.take(j.next); ok {
 			j.dropped++
 		}
 		j.next++
 	}
-	if j.calm++; j.calm >= jitterRelax && j.target > jitterMin {
+	if j.calm++; j.calm >= jitterRelax && j.target > j.lo {
 		j.target--
 		j.calm = 0
 	}

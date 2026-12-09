@@ -14,6 +14,9 @@ var opus = webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: R
 // ErrFull is Join's answer when all Slots are taken.
 var ErrFull = errors.New("voice: every slot is taken")
 
+// ErrNotJoined is Talk's answer for a member with no connection.
+var ErrNotJoined = errors.New("voice: not connected")
+
 // newAPI makes the Pion API both sides use: Opus only, host candidates over UDP4 (a LAN or
 // Tailscale reaches the owner directly, so there is no STUN), no mDNS. mux, on the owner, takes
 // every connection on one port.

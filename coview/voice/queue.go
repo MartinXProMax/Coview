@@ -59,3 +59,33 @@ func (q *queue) idle(d time.Duration) bool {
 	defer q.mu.Unlock()
 	return time.Since(q.last) > d
 }
+
+// fqueue is a FIFO of float32 samples, bounded like queue: the music on its way to the encoder.
+type fqueue struct {
+	mu  sync.Mutex
+	s   []float32
+	max int
+}
+
+func newFQueue(max int) *fqueue { return &fqueue{max: max} }
+
+func (q *fqueue) push(s []float32) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.s = append(q.s, s...)
+	if over := len(q.s) - q.max; over > 0 {
+		q.s = append(q.s[:0], q.s[over:]...)
+	}
+}
+
+// pop takes len(out) samples into out if there are that many.
+func (q *fqueue) pop(out []float32) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.s) < len(out) {
+		return false
+	}
+	copy(out, q.s)
+	q.s = append(q.s[:0], q.s[len(out):]...)
+	return true
+}

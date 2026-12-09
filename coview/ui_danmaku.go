@@ -100,6 +100,10 @@ func (u *coviewUI) hotkey(id int) {
 		}
 	case hkEsc.id:
 		u.ov.penOn.Set(false)
+	default:
+		if i := id - hkSfxFirst; i >= 0 && i < sfxKeys {
+			u.act(func() error { return u.ctrl.PlayPad(i) })
+		}
 	}
 }
 
@@ -118,7 +122,7 @@ func (u *coviewUI) overlayButtons(playing func() bool) {
 				return icDanmaku
 			}
 			return icNoDm
-		}).Style(s.Width(18), s.Height(18))
+		}).Style(s.Width(18), s.Height(18)).ContentTransition(swap)
 	})
 	ui.ButtonBase().Label("画笔").Tooltip(func() string {
 		if pen.Get() {
@@ -185,62 +189,77 @@ func (u *coviewUI) sharerButtons() {
 	})
 }
 
-// overlaySettings are the settings drawer's 弹幕 and 画笔.
-func (u *coviewUI) overlaySettings() {
+// danmakuParts are the settings' 弹幕: whether and where bullet comments show, and how.
+func (u *coviewUI) danmakuParts() []setPart {
 	st := u.ov
-	segRow := func(name string, sig *ui.Signal[int], labels ...string) {
-		ui.Column().Style(s.Gap(8), s.Padding(12, 0)).Children(func() {
-			ui.Text(name)
-			segmented(sig, name, labels...)
-		})
-	}
-	section(icDanmaku, "弹幕", nil, func() {
-		setRow("显示弹幕", "聊天消息从画面上飘过，按 D 也能开关", toggle(st.danmakuOn, "显示弹幕"))
-		rule()
-		setRow("共享时显示在我的窗口上", "你共享的窗口上也飘弹幕，只有你的屏幕上有，按 "+hkDanmaku.name+" 开关", toggle(st.dmOnShare, "共享时在我的窗口上显示弹幕"))
-		rule()
-		setRow("聊天同时发成弹幕", "关掉后，你的消息只出现在聊天里", toggle(st.danmakuSend, "聊天同时发成弹幕"))
-		rule()
-		segRow("字号", st.dmSize, "小", "中", "大")
-		rule()
-		segRow("速度", st.dmSpeed, "慢", "中", "快")
-		rule()
-		segRow("显示区域", st.dmArea, "上 1/4", "上半屏", "全屏")
-		rule()
-		ui.Column().Style(s.Gap(6), s.Padding(12, 0)).Children(func() {
-			ui.Row().Style(s.Justify(s.SpaceBetween)).Children(func() {
-				ui.Text("不透明度")
-				ui.Text(func() string { return itoa(int(st.dmOpacity.Get()+.5)) + "%" }).Style(s.FontSize(12.5), s.TextColor(cText3))
+	return []setPart{
+		{id: "show", name: "显示", body: func() {
+			settingsCard(func() {
+				setRow("显示弹幕", "聊天消息从画面上飘过，按 D 也能开关", toggle(st.danmakuOn, "显示弹幕"))
+				rule()
+				setRow("共享时显示在我的窗口上", "你共享的窗口上也飘弹幕，只有你的屏幕上有，按 "+hkDanmaku.name+" 开关", toggle(st.dmOnShare, "共享时在我的窗口上显示弹幕"))
+				rule()
+				setRow("聊天同时发成弹幕", "关掉后，你的消息只出现在聊天里", toggle(st.danmakuSend, "聊天同时发成弹幕"))
 			})
-			ui.Slider(st.dmOpacity, 20, 100).Label("弹幕不透明度").Style(s.Width(s.Fill))
-		})
-	})
-	section(icPen, "画笔", nil, func() {
-		setRow("共享时显示在我的窗口上", "大家画的会出现在你共享的窗口上，你也能按 "+hkPen.name+" 在上面画", toggle(st.inkOnShare, "共享时在我的窗口上显示笔迹"))
-		rule()
-		setRow("共享工具栏", "共享时在你的窗口顶上显示工具栏：管理房间、调整设置和画笔，只有你看得到", toggle(st.barOn, "共享工具栏"))
-		rule()
-		ui.Column().Style(s.Gap(8), s.Padding(12, 0)).Children(func() {
-			ui.Text("颜色")
-			ui.Row().Label("画笔颜色").Style(s.Gap(6)).Children(func() {
-				for i, col := range penColors {
-					ui.ButtonBase().Label(penColorNames[i]).Tooltip(penColorNames[i]).Selected(func() bool { return st.penColor.Get() == i }).
-						Style(s.Width(30), s.Height(30), s.Radius(15), s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer),
-							s.BorderWidth(2), s.BorderColor(s.Transparent), ui.Animate(press), s.Pressed(s.Scale(.92)), s.Checked(s.BorderColor(cAccent))).
-						OnClick(func() { st.penColor.Set(i) }).Children(func() {
-						ui.Box().Style(s.Width(20), s.Height(20), s.Radius(10), s.Background(s.Hex(col)), s.BorderWidth(1), s.BorderColor(cLine2))
+		}},
+		{id: "look", name: "样式", body: func() {
+			settingsCard(func() {
+				segRow("字号", st.dmSize, "小", "中", "大")
+				rule()
+				segRow("速度", st.dmSpeed, "慢", "中", "快")
+				rule()
+				segRow("显示区域", st.dmArea, "上 1/4", "上半屏", "全屏")
+				rule()
+				ui.Column().Style(s.Gap(6), s.Padding(12, 0)).Children(func() {
+					ui.Row().Style(s.Justify(s.SpaceBetween)).Children(func() {
+						ui.Text("不透明度")
+						ui.Text(func() string { return itoa(int(st.dmOpacity.Get()+.5)) + "%" }).Style(s.FontSize(12.5), s.TextColor(cText3), tnum)
 					})
-				}
+					ui.Slider(st.dmOpacity, 20, 100).Label("弹幕不透明度").Style(s.Width(s.Fill))
+				})
 			})
-		})
-		rule()
-		segRow("粗细", st.penWidth, "细", "中", "粗")
-		rule()
-		segRow("形状", st.penShape, "自由", "直线", "箭头", "方框", "圆圈")
-		rule()
-		segRow("笔迹停留", st.penKeep, "5 秒", "15 秒", "一直保留")
-	})
-	ui.Text("看别人共享时，点画面下方的画笔按钮或按 P 开始画；自己共享时，按 "+hkPen.name+" 或点共享工具栏上的画笔，在共享的窗口上画。房间里的人都看得到。工具条也能换颜色和形状，橡皮擦清除你画的；一直保留的笔迹在共享结束时也会清除。").
-		Style(hint, s.LineHeight(1.5), s.Margin(8, 2, 0, 2))
-	ui.Text(u.hotkeysLost).Hidden(func() bool { return u.hotkeysLost() == "" }).Style(hint, s.TextColor(cWarnText), s.LineHeight(1.5), s.Margin(6, 2, 0, 2))
+		}},
+	}
+}
+
+// penParts are the settings' 画笔: what shows over the window we share, the pen, and how to draw.
+func (u *coviewUI) penParts() []setPart {
+	st := u.ov
+	return []setPart{
+		{id: "share", name: "共享时", body: func() {
+			settingsCard(func() {
+				setRow("共享时显示在我的窗口上", "大家画的会出现在你共享的窗口上，你也能按 "+hkPen.name+" 在上面画", toggle(st.inkOnShare, "共享时在我的窗口上显示笔迹"))
+				rule()
+				setRow("共享工具栏", "共享时在你的窗口顶上显示工具栏：管理房间、调整设置和画笔，只有你看得到", toggle(st.barOn, "共享工具栏"))
+			})
+		}},
+		{id: "brush", name: "笔", body: func() {
+			settingsCard(func() {
+				ui.Column().Style(s.Gap(8), s.Padding(12, 0)).Children(func() {
+					ui.Text("颜色")
+					ui.Row().Label("画笔颜色").Style(s.Gap(6)).Children(func() {
+						for i, col := range penColors {
+							ui.ButtonBase().Label(penColorNames[i]).Tooltip(penColorNames[i]).Selected(func() bool { return st.penColor.Get() == i }).
+								Style(s.Width(30), s.Height(30), s.Radius(15), s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer),
+									s.BorderWidth(2), s.BorderColor(s.Transparent), ui.Animate(press), s.Pressed(s.Scale(.95)), s.Checked(s.BorderColor(cAccent))).
+								OnClick(func() { st.penColor.Set(i) }).Children(func() {
+								ui.Box().Style(s.Width(20), s.Height(20), s.Radius(10), s.Background(s.Hex(col)), s.BorderWidth(1), s.BorderColor(cLine2))
+							})
+						}
+					})
+				})
+				rule()
+				segRow("粗细", st.penWidth, "细", "中", "粗")
+				rule()
+				segRow("形状", st.penShape, "自由", "直线", "箭头", "方框", "圆圈")
+				rule()
+				segRow("笔迹停留", st.penKeep, "5 秒", "15 秒", "一直保留")
+			})
+		}},
+		{id: "howto", name: "怎么画", body: func() {
+			ui.Text("看别人共享时，点画面下方的画笔按钮或按 P 开始画；自己共享时，按 "+hkPen.name+" 或点共享工具栏上的画笔，在共享的窗口上画。房间里的人都看得到。工具条也能换颜色和形状，橡皮擦清除你画的；一直保留的笔迹在共享结束时也会清除。").
+				Style(muted, s.LineHeight(1.6), s.Margin(0, 2), s.MaxWidth(560))
+			ui.Text(u.hotkeysLost).Hidden(func() bool { return u.hotkeysLost() == "" }).Style(hint, s.TextColor(cWarnText), s.LineHeight(1.5), s.Margin(8, 2, 0, 2))
+		}},
+	}
 }

@@ -28,6 +28,16 @@ const Port = 47901
 // Slots is how many people can be in one room's voice at once.
 const Slots = 16
 
+// MusicSlot is the slot Dial's heard reports the room's music on, past the voice's.
+const MusicSlot = Slots
+
+// The room's music: stereo Opus at MusicBitrate, on a track of its own (micTrackID is the voice's).
+const (
+	MusicBitrate = 128000
+	musicTrackID = "music"
+	micTrackID   = "mic"
+)
+
 // NoiseLevel is how hard noise suppression works.
 type NoiseLevel int
 

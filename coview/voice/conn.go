@@ -8,11 +8,14 @@ import (
 )
 
 // Conn is a member's connection to the room's SFU: its microphone goes up, and everybody else
-// comes down, each on their slot.
+// comes down, each on their slot; with the room's music, the music it plays goes up and the
+// room's comes down, on MusicSlot.
 type Conn struct {
-	pc  *webrtc.PeerConnection
-	mic *webrtc.TrackLocalStaticRTP
-	seq uint16
+	pc       *webrtc.PeerConnection
+	mic      *webrtc.TrackLocalStaticRTP
+	music    *webrtc.TrackLocalStaticRTP // nil without the room's music
+	seq      uint16
+	musicSeq uint16
 
 	once      sync.Once
 	connected chan struct{}
@@ -22,9 +25,11 @@ type Conn struct {
 type Signal func(offer string) (answer string, slot int, err error)
 
 // Dial connects to the room's SFU through signal. heard gets every packet that comes, with the
-// slot it came on, from one goroutine per slot. broke is called once if the connection breaks by
-// itself (not by Close).
-func Dial(signal Signal, heard func(slot int, p *rtp.Packet), broke func()) (*Conn, int, error) {
+// slot it came on (MusicSlot for the music), from one goroutine per slot. broke is called once if
+// the connection breaks by itself (not by Close). withMusic asks for the room's music as well,
+// which only an owner's CoView of 0.4.0 or later can give: an older one would take the music sent
+// for the microphone.
+func Dial(signal Signal, withMusic bool, heard func(slot int, p *rtp.Packet), broke func()) (*Conn, int, error) {
 	api, err := newAPI(nil)
 	if err != nil {
 		return nil, 0, err
@@ -46,7 +51,14 @@ func Dial(signal Signal, heard func(slot int, p *rtp.Packet), broke func()) (*Co
 		}
 		recv = append(recv, t.Receiver())
 	}
-	if c.mic, err = webrtc.NewTrackLocalStaticRTP(opus, "mic", "coview"); err != nil {
+	if withMusic { // the room's music comes on the one after the slots
+		t, err := pc.AddTransceiverFromKind(webrtc.RTPCodecTypeAudio, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly})
+		if err != nil {
+			return fail(err)
+		}
+		recv = append(recv, t.Receiver())
+	}
+	if c.mic, err = webrtc.NewTrackLocalStaticRTP(opus, micTrackID, "coview"); err != nil {
 		return fail(err)
 	}
 	t, err := pc.AddTransceiverFromTrack(c.mic, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionSendonly})
@@ -54,6 +66,16 @@ func Dial(signal Signal, heard func(slot int, p *rtp.Packet), broke func()) (*Co
 		return fail(err)
 	}
 	go drain(t.Sender())
+	if withMusic {
+		if c.music, err = webrtc.NewTrackLocalStaticRTP(opus, musicTrackID, "coview"); err != nil {
+			return fail(err)
+		}
+		t, err := pc.AddTransceiverFromTrack(c.music, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionSendonly})
+		if err != nil {
+			return fail(err)
+		}
+		go drain(t.Sender())
+	}
 	pc.OnTrack(func(t *webrtc.TrackRemote, r *webrtc.RTPReceiver) {
 		slot := -1
 		for i, x := range recv {
@@ -106,6 +128,16 @@ func (c *Conn) Connected() <-chan struct{} { return c.connected }
 func (c *Conn) Send(payload []byte, ts uint32, marker bool) error {
 	c.seq++
 	return c.mic.WriteRTP(&rtp.Packet{Header: rtp.Header{Version: 2, Marker: marker, SequenceNumber: c.seq, Timestamp: ts}, Payload: payload})
+}
+
+// SendMusic sends one Opus packet of the music this member plays, as Send does the microphone's.
+// It does nothing on a connection without music. Not safe for concurrent use.
+func (c *Conn) SendMusic(payload []byte, ts uint32, marker bool) error {
+	if c.music == nil {
+		return nil
+	}
+	c.musicSeq++
+	return c.music.WriteRTP(&rtp.Packet{Header: rtp.Header{Version: 2, Marker: marker, SequenceNumber: c.musicSeq, Timestamp: ts}, Payload: payload})
 }
 
 func (c *Conn) Close() error { return c.pc.Close() }

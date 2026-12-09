@@ -6,13 +6,17 @@
 - 观看端改自 [Moonlight](https://github.com/moonlight-stream/moonlight-qt)：只看不操作，用证书互认，不用输 PIN。
 - 外壳 CoView.exe 用 Go 和 [MyGo](https://github.com/egoist/mygo)写成，界面用 MyGo 的原生 UI（Go 写、GPU 绘制，不用网页和 WebView2），负责房间、聊天、界面和启停上面两个程序。
 - 语音聊天在 CoView.exe 里（`coview/voice`）：[Pion WebRTC](https://github.com/pion/webrtc) 传输，房主的 CoView 把每个人的语音原样转给其他人；[Opus](https://opus-codec.org/) 编码；[WebRTC 音频处理模块](https://gitlab.freedesktop.org/pulseaudio/webrtc-audio-processing)做回声消除、降噪和自动音量，回声参考取扬声器回放，所以外放的画面声音也会被消掉；[miniaudio](https://miniaud.io/)（[malgo](https://github.com/gen2brain/malgo)）管麦克风和扬声器。
+- 背景音乐走同一条连接上的另一路立体声 Opus（128 kbps），同一时间由一个人（DJ）放，房主的 CoView 转给其他人；没加入语音的人也只听不说地连着。歌曲用 MyGo 的解码器（mp3、flac、ogg、m4a、wav）在本机解码；也可以放一个音乐软件的声音，用 Windows 的进程环回只录那一个程序（和共享端的 Sunshine 一样，需要 Windows build 20348 起，即 Windows 11 或 Windows Server 2022 及更新版本）。
 
 ## 目录
 
 | 目录 | 内容 |
 |---|---|
 | `coview/` | CoView.exe：房间服务、界面（`ui*.go`）、子进程管理；`mygo.json` 和 `installer.nsh` 是安装包配置 |
-| `coview/voice/` | 语音：房主的转发（`sfu.go`）、成员的连接（`conn.go`）、声卡和处理（`engine.go`，要 cgo）；`cmd/voicetest` 是在真机上检查这条链路的小工具 |
+| `coview/voice/` | 语音：房主的转发（`sfu.go`）、成员的连接（`conn.go`）、声卡、混音和处理（`engine.go`，要 cgo；各路音量和压低在 `levels.go`）；`cmd/voicetest` 是在真机上检查这条链路的小工具 |
+| `coview/sound.go`、`music.go`、`ui_sound.go` | 声音控制台：引擎的启停（只听、说话）、背景音乐的播放器和曲库、推子和音乐卡片；`audiosession_windows.go` 在有人说话时压低观看端的音量 |
+| `coview/appaudio.go`、`appaudio_windows.go` | 放音乐软件的声音：列出正在出声的程序（Windows 音频会话）、按进程录音（进程环回）、跟着窗口标题更新歌名 |
+| `coview/sfx.go`、`sfx_builtin.go` | 音效板：房间里的音效接口（按内容哈希上传一次、播放、长轮询）、控制器里的音效板和快捷键；`sfx_builtin.go` 用代码合成自带的 8 个音效 |
 | `build.cmd`、`scripts/windows/` | 编译入口和它调用的脚本：装工具链、编译共享端、观看端和语音库、打绿色版和安装包；还有单机多开和压测脚本 |
 | `Sunshine/` | 共享端，[MartinXProMax/Sunshine](https://github.com/MartinXProMax/Sunshine) 的 `coview-m1` 分支 |
 | `moonlight-qt/` | 观看端，[MartinXProMax/moonlight-qt](https://github.com/MartinXProMax/moonlight-qt) 的 `coview-m1` 分支 |

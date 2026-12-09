@@ -21,6 +21,16 @@ var (
 	hkEsc     = hotkey{3, 0, 0x1b, "Esc"} // only while the pen is on over the shared window
 )
 
+// Ctrl+Alt+1 to 9 play the first nine sounds of the effects board, while in a room that has it.
+const (
+	hkSfxFirst = 10 // the id of Ctrl+Alt+1; the others follow
+	sfxKeys    = 9
+)
+
+func hkSfx(i int) hotkey {
+	return hotkey{hkSfxFirst + i, modCtrl | modAlt, uint32('1' + i), "Ctrl+Alt+" + string(rune('1'+i))}
+}
+
 // hotkeys are the global hotkeys CoView holds. It lives on the UI goroutine.
 type hotkeys struct {
 	fire  func(id int)          // when one is pressed, on a goroutine of its own

@@ -70,6 +70,7 @@ type View struct {
 	CanChat     bool          `json:"canChat"` // the owner's CoView has a chat
 	CanInk      bool          `json:"canInk"`  // and a pen: it passes strokes on
 	Voice       VoiceView     `json:"voice"`
+	Sound       SoundView     `json:"sound"`      // the sound console: levels and the background music
 	Nick        string        `json:"nick"`       // the name last used in a room
 	JoinAddr    string        `json:"joinAddr"`   // the room address that last worked
 	LastWindow  *Window       `json:"lastWindow"` // the window last shared, while it is open and nobody shares
@@ -78,7 +79,7 @@ type View struct {
 // VoiceView is this CoView in the room's voice.
 type VoiceView struct {
 	Can       bool   `json:"can"`       // this CoView and the owner's both have voice
-	On        bool   `json:"on"`        // in the voice (connected or connecting)
+	On        bool   `json:"on"`        // in the voice (connected or connecting), talking
 	Connected bool   `json:"connected"` // its connection is up
 	Muted     bool   `json:"muted"`     // the microphone is off
 	Note      string `json:"note"`      // a problem with it, "" if none
@@ -101,13 +102,40 @@ type Controller struct {
 	state    *RoomState
 	chat     []ChatMessage      // the last chatKeep messages seen, oldest first
 	sfu      *voice.SFU         // passes the room's voice on, while we own a room that has it
-	voice    *voice.Engine      // our voice, while we are in it
 	muted    bool               // our microphone is off (kept across joins)
 	voiceErr string             // why voice stopped or did not start
 	gains    map[string]float32 // how loud each member plays, by ID; 1 if not set
 	lastOK   time.Time
 	gen      int // bumped by every local change, so a poll that raced with it is dropped
 	status   string
+
+	// our sound (sound.go): the voice and the room's music
+	voice      *voice.Engine      // our sound engine: while we are in the voice, or listen to the music
+	voiceMusic bool               // it takes the room's music: the owner's CoView has featureMusic
+	talk       bool               // we are in the voice: the microphone is on and we have a slot
+	starting   bool               // the engine is being started, without c.mu
+	listenOff  string             // the room token the engine would not start with only to listen
+	talkSent   time.Time          // when we last told the room we talk or only listen
+	music      *musicPlayer       // the music we play to the room, nil for none
+	musicSeq   int                // the room's Music.Seq since we play
+	musicSince time.Time          // when we started playing
+	musicTitle string             // what we told the room plays
+	musicNote  string             // why the music we played stopped by itself, "" if it did not
+	app        *appCapture        // the program whose sound we play to the room, nil for none
+	songs      []Song             // the music library's songs
+	libNote    string             // why the library would not load
+	sfxToken   string             // the membership whose effects we follow (sfx.go), "" for none
+	sfxCancel  context.CancelFunc // ends following them
+	sfxMuted   map[string]bool    // members whose effects do not play here, by ID
+	sfxSent    []time.Time        // when we last played effects, for sfxBurst
+	sfxLast    SfxPlay            // the last of the others' effects played here
+	sfxLastAt  time.Time          // when
+
+	// the effects decoded, apart from c.mu: decoding takes a moment
+	sfxMu      sync.Mutex
+	sfxDecoded map[string][]float32 // by hash
+	sfxOrder   []string             // their hashes, the least recently decoded first
+	sfxBytes   int
 
 	host         *proc
 	shareHWND    int64  // window our host captures
@@ -158,6 +186,7 @@ func NewController(dataDir string, id Identity) *Controller {
 	c.avatar = readAvatar(dataDir, c.prefs.Avatar)
 	c.place = make(chan struct{}, 1)
 	go c.placer()
+	go c.loadLibrary()
 	go func() {
 		for range time.Tick(pollInterval) {
 			c.tick()
@@ -175,16 +204,8 @@ func (c *Controller) State() View {
 	if c.state != nil {
 		v.CanChat = slices.Contains(c.state.Features, featureChat)
 		v.CanInk = slices.Contains(c.state.Features, featureInk)
-		v.Voice.Can = voice.Available() && slices.Contains(c.state.Features, featureVoice)
 	}
-	v.Voice.On, v.Voice.Muted, v.Voice.Note = c.voice != nil, c.muted, c.voiceErr
-	if c.voice != nil {
-		st := c.voice.Status()
-		v.Voice.Connected = st.Connected
-		if st.Note != "" {
-			v.Voice.Note = st.Note
-		}
-	}
+	c.soundView(&v)
 	if c.state != nil && c.state.Share == nil {
 		v.LastWindow = lastWindow(listWindows(), c.prefs.ShareApp, c.prefs.ShareTitle)
 	}
@@ -484,15 +505,17 @@ func (c *Controller) leave(status string) {
 	}
 	c.room, c.server, c.disco, c.token, c.state, c.status, c.chat = nil, nil, nil, "", nil, status, nil
 	c.stopInk()
+	c.stopSfx()
 	c.inkShare = 0
 	// Closing waits for their goroutines, which may wait for c.mu
+	c.endMusic()
 	if e := c.voice; e != nil {
 		go e.Close()
 	}
 	if sfu := c.sfu; sfu != nil {
 		go sfu.Close()
 	}
-	c.voice, c.sfu, c.voiceErr = nil, nil, ""
+	c.voice, c.sfu, c.voiceErr, c.voiceMusic, c.talk, c.listenOff, c.musicNote = nil, nil, "", false, false, "", ""
 	c.gen++
 }
 
@@ -521,178 +544,6 @@ func (c *Controller) closeRoom() {
 			server.Close()
 		}
 	}()
-}
-
-// JoinVoice turns on our microphone and speakers and joins the room's voice. Opening the
-// devices takes a moment, so it runs without c.mu; the connection comes up in the background.
-func (c *Controller) JoinVoice() error {
-	c.mu.Lock()
-	url, token := c.roomURL, c.token
-	switch {
-	case token == "":
-		c.mu.Unlock()
-		return errors.New("不在房间里")
-	case c.voice != nil:
-		c.mu.Unlock()
-		return nil
-	case c.state == nil || !slices.Contains(c.state.Features, featureVoice):
-		c.mu.Unlock()
-		return errors.New("房主的 CoView 还没有语音，请 TA 更新到最新版")
-	}
-	c.mu.Unlock()
-	signal := func(offer string) (string, int, error) {
-		c.mu.Lock()
-		muted := c.muted
-		c.mu.Unlock()
-		var a voiceAnswer
-		err := c.post(url, "/voice", roomRequest{Token: token, Action: "join", Offer: offer, Muted: muted}, &a)
-		return a.Answer, a.Slot, err
-	}
-	c.mu.Lock()
-	vp := c.prefs.Voice
-	c.mu.Unlock()
-	e, err := voice.Start(signal, voice.Options{Noise: vp.noise(), PushToTalk: vp.PushToTalk, Mic: vp.Mic, Speaker: vp.Speaker})
-	if err != nil {
-		return err
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.token != token || c.voice != nil { // left the room, or joined twice, meanwhile
-		go e.Close()
-		return nil
-	}
-	e.SetMuted(c.muted)
-	c.voice, c.voiceErr = e, ""
-	c.applyGains()
-	go c.watchTalkKey(e)
-	return nil
-}
-
-// watchTalkKey holds e's push-to-talk while the key is down, wherever the focus is (a game,
-// usually), for as long as e runs.
-func (c *Controller) watchTalkKey(e *voice.Engine) {
-	t := time.NewTicker(15 * time.Millisecond)
-	defer t.Stop()
-	for range t.C {
-		c.mu.Lock()
-		current, vp := c.voice == e, c.prefs.Voice
-		c.mu.Unlock()
-		if !current {
-			return
-		}
-		e.SetTalking(vp.PushToTalk && keyDown(vp.talkKey()))
-	}
-}
-
-// VoiceDevices lists the microphones and speakers to choose from, Windows' default first.
-func (c *Controller) VoiceDevices() (mics, speakers []string) {
-	mics, speakers, _ = voice.Devices()
-	return mics, speakers
-}
-
-// SetVoicePrefs saves how we talk. A new device or noise level takes a new engine: if we are in
-// the voice, it reconnects; push-to-talk and its key apply at once.
-func (c *Controller) SetVoicePrefs(v VoicePrefs) error {
-	c.mu.Lock()
-	old := c.prefs.Voice
-	c.remember(func(p *Prefs) { p.Voice = v })
-	e := c.voice
-	c.mu.Unlock()
-	if e == nil {
-		return nil
-	}
-	e.SetPushToTalk(v.PushToTalk)
-	if v.Mic == old.Mic && v.Speaker == old.Speaker && v.noise() == old.noise() {
-		return nil
-	}
-	c.LeaveVoice()
-	return c.JoinVoice()
-}
-
-// LeaveVoice hangs up.
-func (c *Controller) LeaveVoice() {
-	c.mu.Lock()
-	e, url, token := c.voice, c.roomURL, c.token
-	c.voice = nil
-	c.mu.Unlock()
-	if e == nil {
-		return
-	}
-	e.Close()
-	if token != "" {
-		c.post(url, "/voice", roomRequest{Token: token, Action: "leave"}, nil)
-	}
-}
-
-// SetMuted turns our microphone off or on, and tells the room so that others see it.
-func (c *Controller) SetMuted(muted bool) {
-	c.mu.Lock()
-	c.muted = muted
-	e, url, token := c.voice, c.roomURL, c.token
-	c.mu.Unlock()
-	if e != nil {
-		e.SetMuted(muted)
-		c.post(url, "/voice", roomRequest{Token: token, Action: "mute", Muted: muted}, nil)
-	}
-}
-
-// SetMemberVolume sets how loud member id plays to us, 0-200 (100 as it comes).
-func (c *Controller) SetMemberVolume(id string, volume int) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.gains == nil {
-		c.gains = map[string]float32{}
-	}
-	c.gains[id] = float32(max(0, min(200, volume))) / 100
-	c.applyGains()
-}
-
-// MemberVolume is how loud member id plays to us, 0-200.
-func (c *Controller) MemberVolume(id string) int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if g, ok := c.gains[id]; ok {
-		return int(g*100 + 0.5)
-	}
-	return 100
-}
-
-// applyGains sets each voice slot to the volume of the member on it. Call with c.mu held.
-func (c *Controller) applyGains() {
-	if c.voice == nil || c.state == nil {
-		return
-	}
-	for _, m := range c.state.Members {
-		if m.Voice && m.ID != c.state.You {
-			g, ok := c.gains[m.ID]
-			if !ok {
-				g = 1
-			}
-			c.voice.SetGain(m.Slot, g)
-		}
-	}
-}
-
-// Speaking lists the members heard speaking right now, us included: the page asks often.
-func (c *Controller) Speaking() []string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.voice == nil || c.state == nil {
-		return nil
-	}
-	st := c.voice.Status()
-	var ids []string
-	for _, m := range c.state.Members {
-		switch {
-		case m.ID == c.state.You:
-			if st.Speaking && !c.muted {
-				ids = append(ids, m.ID)
-			}
-		case m.Voice && m.Slot >= 0 && m.Slot < voice.Slots && st.Heard[m.Slot]:
-			ids = append(ids, m.ID)
-		}
-	}
-	return ids
 }
 
 // chatSeq is the last chat message seen. Call with c.mu held.
@@ -1163,7 +1014,9 @@ func (c *Controller) tick() {
 	c.lastOK, c.state = time.Now(), &st
 	c.kick() // the overlay may go over the window we share, or come off it
 	c.startInk()
+	c.startSfx()
 	c.applyGains()
+	c.syncSound()
 	if c.reconcile() {
 		go c.post(url, "/share", roomRequest{Token: token, Action: "ready"}, nil)
 	}

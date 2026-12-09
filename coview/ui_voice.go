@@ -7,8 +7,6 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-
-	"coview/voice"
 )
 
 // voiceUI is the room's voice in the window: the bar to join, mute and leave it, who speaks,
@@ -83,9 +81,10 @@ func (u *coviewUI) voiceBar() {
 	ui.Show(func() bool { return vv().Can || vv().On || vv().Note != "" }, func() {
 		ui.Column().Style(s.Gap(6)).Children(func() {
 			ui.Show(func() bool { return vv().On }, func() {
+				// joining turns the button into the bar in a short fade, not a jump
 				ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Padding(6, 6, 6, 12), s.Radius(10), s.Background(cSurface),
-					s.BorderWidth(1), s.BorderColor(cLine)).Children(func() {
-					ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.NoShrink(true), s.Background(func() s.Color {
+					s.BorderWidth(1), s.BorderColor(cLine), ui.Animate(pop), s.Enter(s.Opacity(0), s.Scale(.98))).Children(func() {
+					ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.NoShrink(true), ui.Animate(quick), s.Background(func() s.Color {
 						if vv().Connected {
 							return cSpeak
 						}
@@ -97,13 +96,13 @@ func (u *coviewUI) voiceBar() {
 								return "语音已连接"
 							}
 							return "正在连接语音…"
-						}).Style(ellips, s.FontSize(13), s.FontWeight(s.Medium))
+						}).Style(ellips, s.FontSize(13), s.FontWeight(s.Medium)).ContentTransition(swap)
 						ui.Text(func() string {
 							if vv().Muted {
 								return "麦克风已关闭"
 							}
 							return "说话时大家都能听到"
-						}).Style(ellips, hint)
+						}).Style(ellips, hint).ContentTransition(swap)
 					})
 					ui.ButtonBase().Label(func() string {
 						if vv().Muted {
@@ -126,7 +125,7 @@ func (u *coviewUI) voiceBar() {
 								return icMicOff
 							}
 							return icMic
-						}).Style(s.Width(18), s.Height(18))
+						}).Style(s.Width(18), s.Height(18)).ContentTransition(swap)
 					})
 					iconButton(icPhoneOff, "离开语音", false).Style(s.Hover(s.TextColor(cDanger))).OnClick(func() { u.do(u.ctrl.LeaveVoice) })
 				})
@@ -181,10 +180,10 @@ func (u *coviewUI) volumeButton(m Member, revealed s.Attr) {
 		open.Set(true)
 	})
 	ui.Popover(b, open, func(panel ui.Element) {
-		panel.Style(s.Padding(12, 14), s.Gap(8), s.Width(220)).Children(func() {
+		panel.Style(s.Padding(12, 14), s.Gap(8), s.Width(220), popIn).Children(func() {
 			ui.Row().Style(s.Gap(6)).Children(func() {
 				ui.Text(m.Name+" 的音量").Style(ellips, s.Grow(1), s.FontSize(13), s.FontWeight(s.Medium))
-				ui.Text(func() string { return itoa(int(u.memberVol.Get()+.5)) + "%" }).Style(hint)
+				ui.Text(func() string { return itoa(int(u.memberVol.Get()+.5)) + "%" }).Style(hint, tnum)
 			})
 			ui.Slider(u.memberVol, 0, 200).Label(m.Name + " 的音量")
 			ui.Text("只影响你听到的大小").Style(hint)
@@ -258,10 +257,8 @@ func deviceChoices(chosen string, there []string) []string {
 	return out
 }
 
-func (u *coviewUI) voiceSettingsBody() {
-	if !voice.Available() {
-		return
-	}
+// voiceParts are the settings' 语音设备 and 说话方式, under 声音.
+func (u *coviewUI) voiceParts() []setPart {
 	device := func(ic *ui.SVG, name string, sig *ui.Signal[string], there *ui.Signal[[]string]) {
 		ui.Column().Style(s.Gap(8), s.Padding(12, 0)).Children(func() {
 			ui.Row().Style(s.Gap(6), s.TextColor(cText2)).Children(func() {
@@ -271,21 +268,35 @@ func (u *coviewUI) voiceSettingsBody() {
 			ui.Select(sig, func() []string { return deviceChoices(sig.Get(), there.Get()) }).Label(name).Style(s.Width(s.Fill), s.FontSize(13))
 		})
 	}
-	section(icMic, "语音", nil, func() {
-		device(icMic, "麦克风", u.mic, u.mics)
-		rule()
-		device(icVol, "扬声器", u.speaker, u.speakers)
-		rule()
-		ui.Column().Style(s.Gap(8), s.Padding(12, 0)).Children(func() {
-			ui.Text("说话方式")
-			segmented(u.talkMode, "说话方式", "自动检测", "按键说话")
-		})
-		ui.Show(func() bool { return u.talkMode.Get() == 1 }, func() {
-			rule()
-			pickRow("说话键", "按住时说话，在游戏里也能按", u.talkKey, optTalkKey)
-		})
-		rule()
-		pickRow("降噪", "风扇、键盘声太吵时调高", u.noise, optNoise)
-	})
-	ui.Text("换麦克风、扬声器或降噪时，语音会重新连接一下。").Style(hint, s.Margin(8, 2, 0, 2))
+	return []setPart{
+		{id: "devices", name: "语音设备", body: func() {
+			settingsCard(func() {
+				device(icMic, "麦克风", u.mic, u.mics)
+				rule()
+				device(icVol, "扬声器", u.speaker, u.speakers)
+				rule()
+				pickRow("降噪", "风扇、键盘声太吵时调高", u.noise, optNoise)
+			})
+			ui.Text("换麦克风、扬声器或降噪时，语音会重新连接一下。").Style(hint, s.Margin(8, 2, 0, 2))
+		}},
+		{id: "talk", name: "说话方式", body: func() {
+			settingsCard(func() {
+				ui.Column().Style(s.Gap(8), s.Padding(12, 0)).Children(func() {
+					segmented(u.talkMode, "说话方式", "自动检测", "按键说话")
+					ui.Text(func() string {
+						if u.talkMode.Get() == 1 {
+							return "按住说话键时，大家才听得到你。"
+						}
+						return "你一说话，大家就听得到。"
+					}).Style(hint)
+				})
+				ui.Show(func() bool { return u.talkMode.Get() == 1 }, func() {
+					ui.Column().Style(unfold).Children(func() {
+						rule()
+						pickRow("说话键", "按住时说话，在游戏里也能按", u.talkKey, optTalkKey)
+					})
+				})
+			})
+		}},
+	}
 }

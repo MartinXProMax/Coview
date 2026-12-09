@@ -267,14 +267,8 @@ func callout[T ui.StringValue](ic *ui.SVG, bg, fg, line s.Color, text T) {
 	})
 }
 
-// aboutRows are 设置's 关于: the version, and checking for a newer one.
-func (u *coviewUI) aboutRows() {
-	section(icInfo, "关于", nil, func() {
-		u.aboutBody()
-	})
-}
-
-func (u *coviewUI) aboutBody() {
+// updateRow is 设置's 更新: the version, and checking for a newer one.
+func (u *coviewUI) updateRow() {
 	ui.Row().Style(s.Gap(12), s.Padding(12, 0)).Children(func() {
 		ui.Box().Style(s.Width(36), s.Height(36), s.NoShrink(true), s.Radius(10), s.Align(s.Center), s.Justify(s.Center),
 			s.Background(cSurface2), s.BorderWidth(1), s.BorderColor(cLine)).Children(func() { brand(22) })
@@ -302,8 +296,11 @@ func (u *coviewUI) aboutBody() {
 			})
 		})
 	})
-	rule()
-	// GPL-3.0's "Appropriate Legal Notices": the license, no warranty, and where the source is.
+}
+
+// licenseRow is 设置's 关于: GPL-3.0's "Appropriate Legal Notices": the license, no warranty, and
+// where the source is.
+func (u *coviewUI) licenseRow() {
 	ui.Row().Style(s.Justify(s.SpaceBetween), s.Gap(12), s.Padding(12, 0)).Children(func() {
 		ui.Text("CoView 是自由软件，以 GPL-3.0 发布，不提供任何担保。共享端改自 Sunshine，观看端改自 Moonlight。").Style(hint, s.LineHeight(1.5), s.MinWidth(0), s.Shrink(1))
 		button("源代码", nil, btn, s.Height(32), s.FontSize(13), s.NoShrink(true)).OnClick(func() { go mygo.Shell.OpenExternal(sourceURL) })

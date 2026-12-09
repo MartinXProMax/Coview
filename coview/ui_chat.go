@@ -98,10 +98,13 @@ func (u *coviewUI) chatPanel(stacked func() bool) {
 				u.list = ui.List(u.items, func(it chatItem) int { return it.Seq }, u.chatRow).
 					FollowEnd().FollowAnimation(ui.Smooth).EstimatedRowHeight(24).Label("聊天消息").
 					Style(s.Grow(1), s.MinHeight(0), s.Padding(0, 0, 8, 0))
-				button("有新消息", icChevron, btn, s.Height(28), s.Padding(0, 10), s.FontSize(12), s.Radius(14),
-					s.Position(s.Absolute), s.Bottom(10), s.Left(s.AutoMargin), s.Right(s.AutoMargin),
-					s.Shadow(s.BoxShadow{Y: 6, Blur: 16, Spread: -6, Color: cShadowPop})).
-					Hidden(func() bool { return u.list == nil || u.list.AtEnd() }).OnClick(func() { u.list.ScrollToEnd() })
+				// rises from below while there is more under what shows, and sinks back as the end comes
+				ui.Show(func() bool { return u.list != nil && !u.list.AtEnd() }, func() {
+					button("有新消息", icChevron, btn, s.Height(28), s.Padding(0, 10), s.FontSize(12), s.Radius(14),
+						s.Position(s.Absolute), s.Bottom(10), s.Left(s.AutoMargin), s.Right(s.AutoMargin),
+						s.Shadow(s.BoxShadow{Y: 6, Blur: 16, Spread: -6, Color: cShadowPop}),
+						ui.Animate(pop), s.Enter(s.Opacity(0), s.Y(8), s.Scale(.96)), s.Exit(s.Opacity(0), s.Y(8))).OnClick(func() { u.list.ScrollToEnd() })
+				})
 			})
 		})
 		u.chatInput()

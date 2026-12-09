@@ -56,7 +56,7 @@ var presets = []struct{ name, sub, res, fps string }{
 	{"清晰", "1440p · 60 帧", "1440", "60"},
 }
 
-// settingsUI is the settings drawer's form: it mirrors the saved settings, and every change
+// settingsUI is the settings window's form: it mirrors the saved settings, and every change
 // saves the whole form.
 type settingsUI struct {
 	theme                                        *ui.Signal[int] // 跟随系统, 浅色, 深色
@@ -64,11 +64,18 @@ type settingsUI struct {
 	vsync, framePacing, overlay, muteBlur, awake *ui.Signal[bool]
 	loaded                                       Playback // as saved: no need to save it again
 	voiceSettings
+
+	page       *ui.Signal[string]         // the category shown, by its id
+	partPin    *ui.Signal[string]         // the part chosen in the directory, marked till the user scrolls on
+	pinAt      float32                    // where the page scrolls to for it
+	partHeads  map[string]ui.Element      // the parts' headings, by "page/part"; and the pages' scroll views, by page
+	pageScroll map[string]*ui.ScrollState // where each page is scrolled
 }
 
 func (u *coviewUI) initSettings(p Prefs) {
 	t := max(slices.Index(themeSources, mygo.ThemeSource(p.Theme)), 0)
 	u.theme = ui.NewSignal(t)
+	u.page, u.partPin = ui.NewSignal("general"), ui.NewSignal("")
 	u.res, u.fps, u.bitrate = ui.NewSignal(""), ui.NewSignal(""), ui.NewSignal("")
 	u.codec, u.decoder, u.display = ui.NewSignal(""), ui.NewSignal(""), ui.NewSignal("")
 	u.vsync, u.framePacing, u.overlay, u.muteBlur, u.awake = ui.NewSignal(false), ui.NewSignal(false), ui.NewSignal(false), ui.NewSignal(false), ui.NewSignal(false)
@@ -116,112 +123,101 @@ func (u *coviewUI) formPlayback() Playback {
 		Embed: u.loaded.Embed}
 }
 
-// drawer: the settings slide over the room's side column only, so they never reach the picture;
-// in the lobby (and a narrow window) over everything, with a scrim.
-func (u *coviewUI) drawer() {
-	inRoom := func() bool { return u.v.Get().InRoom }
-	slide := &ui.Transition{Animation: ui.Animation{Duration: 320 * time.Millisecond, Ease: ui.CubicBezier(.32, .72, 0, 1)},
-		ExitDuration: 220 * time.Millisecond}
-	ui.Show(func() bool { return u.settings.Get() && !inRoom() }, func() {
-		ui.Box().Style(s.Position(s.Absolute), s.Top(52), s.Left(0), s.Right(0), s.Bottom(0), s.Background(cScrim),
-			ui.Animate(slide), s.Enter(s.Opacity(0)), s.Exit(s.Opacity(0))).OnClick(func() { u.settings.Set(false) })
-	})
-	ui.Show(u.settings, func() {
-		ui.Column().Label("设置").Style(s.Position(s.Absolute), s.Top(52), s.Right(0), s.Bottom(0), s.Background(cBg1), s.BorderWidth(0, 0, 0, 1), s.BorderColor(cLine),
-			s.Width(func() s.Length {
-				if u.narrow() {
-					return s.Fill
-				}
-				return s.Px(340)
-			}),
-			s.When(func() bool { return !inRoom() }, s.Shadow(s.BoxShadow{Y: 24, Blur: 64, Spread: -12, Color: cShadowPop})),
-			ui.Animate(slide), s.Enter(s.TranslatePercent(100, 0)), s.Exit(s.TranslatePercent(100, 0))).Children(func() {
-			ui.Row().Style(s.Height(56), s.NoShrink(true), s.Gap(10), s.Padding(0, 12, 0, 16), s.BorderWidth(0, 0, 1, 0), s.BorderColor(cLine)).Children(func() {
-				toneIcon(icSliders, toneNeutral, 30)
-				ui.Text("设置").Style(s.Grow(1), s.FontSize(17), s.FontWeight(s.Semibold))
-				iconButton(icX, "关闭设置", false).OnClick(func() { u.settings.Set(false) })
-			})
-			ui.ScrollView().Style(s.Grow(1), s.Padding(4, 16, 28, 16)).Children(u.settingsBody)
-		})
-	})
+// setPage is a category of the settings window: its place in the directory on the left, and its
+// parts, each a heading of the page and an entry of the directory's second level under it.
+type setPage struct {
+	id, name, about string
+	icon            *ui.SVG
+	parts           []setPart
 }
 
-// section is a group of settings: its title, with an icon (and extra after it, if any), over a
-// card holding what fn makes, its rows divided by rule.
-func section(ic *ui.SVG, title string, extra func(), fn func()) {
-	sectionTitle(ic, title, extra)
-	settingsCard(fn)
+// setPart is a part of a settings page: its heading (with extra after it, if any) and what body makes.
+type setPart struct {
+	id, name string
+	extra    func()
+	body     func()
 }
 
-func sectionTitle(ic *ui.SVG, title string, extra func()) {
-	ui.Row().Style(s.Gap(7), s.Margin(22, 2, 8, 2), s.TextColor(cText3)).Children(func() {
-		icon(ic, 14)
-		ui.Text(title).Style(s.FontSize(12.5), s.FontWeight(s.Semibold))
-		if extra != nil {
-			extra()
-		}
-	})
-}
-
-func settingsCard(fn func()) {
-	ui.Column().Style(s.Background(cSurface), s.BorderWidth(1), s.BorderColor(cLine), s.Radius(12), s.Padding(0, 14)).Children(fn)
-}
-
-// rule divides the rows of a section's card.
-func rule() { ui.Box().Style(s.Height(1), s.NoShrink(true), s.Background(cLine)) }
-
-// setRow is one setting: its name, an optional note under it, and its control beside them.
-func setRow(name, note string, control func()) {
-	ui.Row().Style(s.Justify(s.SpaceBetween), s.Gap(12), s.Padding(11, 0), s.MinHeight(52)).Children(func() {
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-			ui.Text(name)
-			if note != "" {
-				ui.Text(note).Style(hint)
-			}
-		})
-		control()
-	})
-}
-
-// pickRow is a setting chosen in a select; its note goes under both, the select leaving little
-// room beside it.
-func pickRow(name, note string, sig *ui.Signal[string], opts []opt) {
-	ui.Column().Style(s.Gap(4), s.Padding(10, 0)).Children(func() {
-		ui.Row().Style(s.Justify(s.SpaceBetween), s.Gap(12)).Children(func() {
-			ui.Text(name).Style(ellips)
-			ui.Select(sig, labels(opts)).Label(name).Style(s.Width(128), s.NoShrink(true), s.FontSize(13))
-		})
-		if note != "" {
-			ui.Text(note).Style(hint)
-		}
-	})
-}
-
-func toggle(sig *ui.Signal[bool], name string) func() {
-	return func() { ui.Switch(sig, "").Label(name) }
-}
-
-func (u *coviewUI) settingsBody() {
-	sectionTitle(icPalette, "外观", nil)
-	segmented(u.theme, "外观", "跟随系统", "浅色", "深色")
-	custom := func() bool {
-		for _, p := range presets {
-			if valueOf(optResolution, u.res.Get()) == p.res && valueOf(optFPS, u.fps.Get()) == p.fps && valueOf(optBitrate, u.bitrate.Get()) == "0" {
-				return false
-			}
-		}
-		return true
+// settingsPages are the settings, by category, in the directory's order.
+func (u *coviewUI) settingsPages() []setPage {
+	pages := []setPage{
+		{id: "general", name: "通用", icon: icGear, about: "外观、版本更新和关于 CoView。", parts: []setPart{
+			{id: "look", name: "外观", body: func() {
+				settingsCard(func() {
+					ui.Column().Style(s.Gap(8), s.Padding(12, 0)).Children(func() {
+						ui.Text("主题")
+						segmented(u.theme, "外观", "跟随系统", "浅色", "深色")
+						ui.Text("跟随系统时，随 Windows 的浅色、深色模式切换。").Style(hint)
+					})
+				})
+			}},
+			{id: "update", name: "更新", body: func() { settingsCard(u.updateRow) }},
+			{id: "about", name: "关于", body: func() { settingsCard(u.licenseRow) }},
+		}},
+		{id: "picture", name: "画面", icon: icMonitor, about: "只影响你自己看到的画面，共享者会给每位观众单独编码。观看中修改会自动重新打开画面。", parts: []setPart{
+			{id: "quality", name: "画质", extra: func() { ui.Text("自定义").Style(tag).Hidden(func() bool { return !u.customQuality() }) }, body: u.qualityPart},
+			{id: "codec", name: "编码与解码", body: func() {
+				settingsCard(func() {
+					pickRow("视频编码", "H.264 最兼容，AV1 要新显卡", u.codec, optCodec)
+					rule()
+					pickRow("解码方式", "花屏或黑屏时试试软件解码", u.decoder, optDecoder)
+				})
+			}},
+			{id: "display", name: "显示", body: func() {
+				settingsCard(func() {
+					setRow("垂直同步", "防止画面撕裂，延迟略高", toggle(u.vsync, "垂直同步"))
+					rule()
+					setRow("帧平滑", "画面更顺，延迟略高", toggle(u.framePacing, "帧平滑"))
+					rule()
+					setRow("显示性能信息", "在画面上叠加帧率和延迟", toggle(u.overlay, "显示性能信息"))
+					rule()
+					setRow("观看时不让屏幕休眠", "", toggle(u.awake, "观看时不让屏幕休眠"))
+				})
+			}},
+			{id: "popout", name: "独立窗口", body: func() {
+				settingsCard(func() {
+					pickRow("显示方式", "画面弹出为独立窗口时用", u.display, optDisplay)
+					rule()
+					setRow("不在最前面时静音", "", toggle(u.muteBlur, "不在最前面时静音"))
+				})
+			}},
+		}},
+		{id: "sound", name: "声音", icon: icHeadphones, about: "各路声音的大小、语音设备和音效。都只影响你自己听到的。", parts: u.soundParts()},
+		{id: "danmaku", name: "弹幕", icon: icDanmaku, about: "聊天消息从画面上飘过。看别人共享时按 D 也能开关。", parts: u.danmakuParts()},
+		{id: "pen", name: "画笔", icon: icPen, about: "在画面上画给大家看，房间里的人都看得到。", parts: u.penParts()},
 	}
-	sectionTitle(icPlay, "播放", func() { ui.Text("自定义").Style(tag).Hidden(func() bool { return !custom() }) })
-	ui.Text("只影响你自己看到的画面，共享者会给每位观众单独编码。观看中修改会自动重新打开画面。").Style(hint, s.LineHeight(1.5), s.Margin(0, 2, 10, 2))
+	return pages
+}
+
+func pageOf(pages []setPage, id string) setPage {
+	for _, p := range pages {
+		if p.id == id {
+			return p
+		}
+	}
+	return pages[0]
+}
+
+// customQuality: the form's resolution, frame rate and bitrate are none of the presets'.
+func (u *coviewUI) customQuality() bool {
+	for _, p := range presets {
+		if valueOf(optResolution, u.res.Get()) == p.res && valueOf(optFPS, u.fps.Get()) == p.fps && valueOf(optBitrate, u.bitrate.Get()) == "0" {
+			return false
+		}
+	}
+	return true
+}
+
+// qualityPart is 画质: the presets, and resolution, frame rate and bitrate one by one.
+func (u *coviewUI) qualityPart() {
 	ui.Box().Style(s.Columns(s.Repeat(3, s.Fr(1))), s.Gap(8), s.Margin(0, 0, 10, 0)).Children(func() {
 		for _, p := range presets {
 			on := func() bool {
 				return valueOf(optResolution, u.res.Get()) == p.res && valueOf(optFPS, u.fps.Get()) == p.fps && valueOf(optBitrate, u.bitrate.Get()) == "0"
 			}
-			ui.ButtonBase().Label(p.name).Selected(on).Style(s.Direction(s.Vertical), s.Align(s.Start), s.Gap(3), s.Padding(10, 10, 9, 10), s.Radius(10),
+			ui.ButtonBase().Label(p.name).Selected(on).Style(s.Direction(s.Vertical), s.Align(s.Start), s.Gap(3), s.Padding(11, 12, 10, 12), s.Radius(10),
 				s.Background(cSurface), s.BorderWidth(1), s.BorderColor(cLine), s.TextColor(cText), s.Cursor(s.CursorPointer), ui.Animate(press),
-				s.Hover(s.Background(cSurface2)), s.Pressed(s.Scale(.97)),
+				s.Hover(s.BorderColor(cLine2)), s.Pressed(s.Scale(.97)),
 				s.Checked(s.BorderColor(cAccent), s.Background(cAccentTint), s.TextColor(cText))).OnClick(func() {
 				u.res.Set(labelOf(optResolution, p.res))
 				u.fps.Set(labelOf(optFPS, p.fps))
@@ -229,9 +225,11 @@ func (u *coviewUI) settingsBody() {
 			}).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween)).Children(func() {
 					ui.Text(p.name).Style(s.FontWeight(s.Semibold))
-					icon(icCheck, 14).Hidden(func() bool { return !on() }).Style(s.TextColor(cAccent))
+					ui.Show(on, func() {
+						icon(icCheck, 14).Style(s.TextColor(cAccent), ui.Animate(pop), s.Enter(s.Opacity(0), s.Scale(.8)), s.Exit(s.Opacity(0), s.Scale(.8)))
+					})
 				})
-				ui.Text(p.sub).Style(s.FontSize(11.5), s.TextColor(cText3), s.NoWrap(true))
+				ui.Text(p.sub).Style(s.FontSize(11.5), s.TextColor(cText3), s.NoWrap(true), tnum)
 			})
 		}
 	})
@@ -241,27 +239,256 @@ func (u *coviewUI) settingsBody() {
 		pickRow("帧率", "120 帧要共享者用 120Hz 屏幕", u.fps, optFPS)
 		rule()
 		pickRow("码率", "自动会按分辨率和帧率来定", u.bitrate, optBitrate)
-		rule()
-		pickRow("视频编码", "H.264 最兼容，AV1 要新显卡", u.codec, optCodec)
-		rule()
-		pickRow("解码方式", "花屏或黑屏时试试软件解码", u.decoder, optDecoder)
-		rule()
-		setRow("垂直同步", "防止画面撕裂，延迟略高", toggle(u.vsync, "垂直同步"))
-		rule()
-		setRow("帧平滑", "画面更顺，延迟略高", toggle(u.framePacing, "帧平滑"))
-		rule()
-		setRow("显示性能信息", "在画面上叠加帧率和延迟", toggle(u.overlay, "显示性能信息"))
-		rule()
-		setRow("观看时不让屏幕休眠", "", toggle(u.awake, "观看时不让屏幕休眠"))
 	})
-	section(icPopout, "独立窗口时", nil, func() {
-		pickRow("显示方式", "", u.display, optDisplay)
-		rule()
-		setRow("不在最前面时静音", "", toggle(u.muteBlur, "不在最前面时静音"))
+}
+
+// settingsDialog is the settings window: the directory of categories on the left, each opening
+// to its parts while chosen, and the chosen category's page on the right.
+func (u *coviewUI) settingsDialog() {
+	pages := u.settingsPages()
+	u.modal(u.settings, "设置", 940, func(panel ui.Element) {
+		panel.Style(s.Direction(s.Horizontal), s.Align(s.Stretch),
+			s.Height(func() s.Length { return s.Px(min(700, u.c.Size().Get().Height-48)) }))
+		u.partHeads = map[string]ui.Element{}
+		u.settingsNav(pages)
+		u.settingsPane(pages)
 	})
-	u.overlaySettings()
-	u.voiceSettingsBody()
-	u.aboutRows()
+}
+
+// openPage shows category id from its top.
+func (u *coviewUI) openPage(id string) {
+	if u.page.Peek() == id {
+		u.scrollOf(id).ScrollTo(0, 0, scrollGlide)
+		u.partPin.Set("")
+		return
+	}
+	u.scrollOf(id).ScrollTo(0, 0)
+	u.partPin.Set("")
+	u.page.Set(id)
+}
+
+// goPart scrolls the page to part id, which the directory marks till the user scrolls on.
+func (u *coviewUI) goPart(page, id string) {
+	head, ok := u.partHeads[page+"/"+id]
+	view, okView := u.partHeads[page]
+	if !ok || !okView || !head.Valid() || !view.Valid() {
+		return
+	}
+	st := u.scrollOf(page)
+	y := ui.Untrack(st.Y) + head.LayoutBounds().Y - view.LayoutBounds().Y - partGap
+	y = min(max(0, y), ui.Untrack(st.MaxY))
+	u.partPin.Set(id)
+	u.pinAt = y
+	st.ScrollTo(0, y, scrollGlide)
+}
+
+// scrollOf is where page id is scrolled, kept while CoView runs.
+func (u *coviewUI) scrollOf(id string) *ui.ScrollState {
+	if u.pageScroll == nil {
+		u.pageScroll = map[string]*ui.ScrollState{}
+	}
+	if u.pageScroll[id] == nil {
+		u.pageScroll[id] = ui.NewScrollState()
+	}
+	return u.pageScroll[id]
+}
+
+// partGap is the room left above a part's heading scrolled to.
+const partGap = 18
+
+// shownPart is the part of the page the directory marks: the one chosen in it, until the user
+// scrolls on; else the last whose heading has reached the top of the page; at the bottom, the last.
+func (u *coviewUI) shownPart(pages []setPage) string {
+	id := u.page.Get()
+	p := pageOf(pages, id)
+	if pin := u.partPin.Get(); pin != "" {
+		return pin
+	}
+	st := u.scrollOf(p.id)
+	y, maxY := st.Y(), st.MaxY()
+	if len(p.parts) == 0 {
+		return ""
+	}
+	if maxY > 0 && y >= maxY-1 {
+		return p.parts[len(p.parts)-1].id
+	}
+	view, ok := u.partHeads[p.id]
+	if !ok || !view.Valid() {
+		return p.parts[0].id
+	}
+	top := view.LayoutBounds().Y
+	shown := p.parts[0].id
+	for _, part := range p.parts {
+		h, ok := u.partHeads[p.id+"/"+part.id]
+		if ok && h.Valid() && h.LayoutBounds().Y-top <= partGap+24 {
+			shown = part.id
+		}
+	}
+	return shown
+}
+
+var (
+	cNavHover = s.LightDark(s.RGBA(16, 18, 27, .05), s.RGBA(255, 255, 255, .05))
+	cNavOn    = s.LightDark(s.Hex("#ffffff"), s.Hex("#1c1e24"))
+
+	navItem = s.Of(s.Height(34), s.NoShrink(true), s.Gap(10), s.Padding(0, 10), s.Radius(8), s.Justify(s.Start), s.BorderWidth(1), s.BorderColor(s.Transparent),
+		s.FontSize(14), s.FontWeight(s.Medium), s.TextColor(cText2), s.Cursor(s.CursorPointer), ui.Animate(press),
+		s.Hover(s.Background(cNavHover), s.TextColor(cText)), s.Pressed(s.Scale(.98)),
+		s.Checked(s.Background(cNavOn), s.BorderColor(cLine), s.TextColor(cText),
+			s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: s.LightDark(s.RGBA(16, 18, 27, .08), s.RGBA(0, 0, 0, .3))})))
+	// the parts, on a rail under the category's icon: the one shown marks it in the accent
+	navPart = s.Of(s.Height(30), s.NoShrink(true), s.Padding(0, 8, 0, 18), s.Margin(0, 0, 0, -1), s.BorderWidth(0, 0, 0, 2), s.BorderColor(s.Transparent),
+		s.Justify(s.Start), s.FontSize(13), s.TextColor(cText3), s.Cursor(s.CursorPointer), ui.Animate(quick),
+		s.Hover(s.TextColor(cText)),
+		s.Checked(s.Background(s.Transparent), s.BorderColor(cAccent), s.TextColor(cText), s.FontWeight(s.Medium)))
+)
+
+// settingsNav is the directory: the categories, and under the chosen one its parts.
+func (u *coviewUI) settingsNav(pages []setPage) {
+	slim := func() bool { return u.c.Size().Get().Width < 760 }
+	shown := ui.NewMemo(func() string { return u.shownPart(pages) })
+	ui.ScrollView().Label("设置目录").Style(s.NoShrink(true), s.Gap(2), s.Padding(20, 12, 16, 12), s.Background(cBg), s.BorderWidth(0, 1, 0, 0), s.BorderColor(cLine),
+		s.Width(func() s.Length {
+			if slim() {
+				return s.Px(150)
+			}
+			return s.Px(212)
+		})).Children(func() {
+		ui.Row().Style(s.Gap(9), s.Padding(0, 10), s.Margin(0, 0, 14, 0)).Children(func() {
+			brand(20)
+			ui.Text("设置").Style(s.FontSize(17), s.FontWeight(s.Semibold), s.LetterSpacing(-.2))
+		})
+		for _, p := range pages {
+			on := func() bool { return u.page.Get() == p.id }
+			ui.ButtonBase().Label(p.name).Selected(on).Style(navItem).OnClick(func() { u.openPage(p.id) }).Children(func() {
+				ui.Box().Style(s.NoShrink(true), s.TextColor(func() s.Color {
+					if on() {
+						return cAccent
+					}
+					return cText3
+				}), ui.Animate(quick)).Children(func() { icon(p.icon, 16) })
+				ui.Text(p.name).Style(ellips)
+			})
+			if len(p.parts) < 2 {
+				continue
+			}
+			ui.Show(func() bool { return on() && !slim() }, func() {
+				ui.Column().Label(p.name+"的分类").Style(s.Margin(2, 0, 8, 18), s.BorderWidth(0, 0, 0, 1), s.BorderColor(cLine2),
+					ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 220 * time.Millisecond, Ease: easeUI}, ExitDuration: 160 * time.Millisecond}),
+					s.Enter(s.Collapse(true), s.Opacity(0)), s.Exit(s.Collapse(true), s.Opacity(0))).Children(func() {
+					for _, part := range p.parts {
+						ui.ButtonBase().Label(part.name).Selected(func() bool { return shown.Get() == part.id }).Style(navPart).
+							OnClick(func() { u.goPart(p.id, part.id) }).Children(func() { ui.Text(part.name).Style(ellips) })
+					}
+				})
+			})
+		}
+	})
+}
+
+// settingsPane is the chosen category's page: its title, and its parts under it, scrolling.
+func (u *coviewUI) settingsPane(pages []setPage) {
+	slim := func() bool { return u.c.Size().Get().Width < 760 }
+	pad := func() float32 {
+		if slim() {
+			return 18
+		}
+		return 32
+	}
+	ui.Box().Style(s.Grow(1), s.MinWidth(0), s.Background(cBg1)).Children(func() {
+		ui.DynamicOn(u.page.Get, func(id string) {
+			p := pageOf(pages, id)
+			st := u.scrollOf(p.id)
+			// a new page comes in, the old one goes at once: the click is answered without waiting
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 200 * time.Millisecond, Ease: easeUI}}),
+				s.Enter(s.Opacity(0), s.Y(6))).Children(func() {
+				ui.Column().Style(s.NoShrink(true), s.Gap(4), s.BorderWidth(0, 0, 1, 0), ui.Animate(quick),
+					s.Padding(func() s.Edges { return s.Pad(24, 64, 16, pad()) }),
+					// the line under the title shows once the page scrolls under it
+					s.BorderColor(func() s.Color {
+						if st.Y() > 1 {
+							return cLine
+						}
+						return s.Transparent
+					})).Children(func() {
+					ui.Text(p.name).Style(s.FontSize(21), s.FontWeight(s.Semibold), s.LetterSpacing(-.3))
+					ui.Text(p.about).Style(muted, s.LineHeight(1.5), s.MaxWidth(560))
+				})
+				var view ui.Element
+				ui.ScrollView().Ref(&view).TrackScroll(st).Label(p.name).Style(s.Grow(1), s.MinHeight(0),
+					s.Padding(func() s.Edges { return s.Pad(0, pad(), 28, pad()) })).Children(func() {
+					for i, part := range p.parts {
+						u.partHeads[p.id+"/"+part.id] = partHead(part, i == 0)
+						part.body()
+					}
+				})
+				u.partHeads[p.id] = view
+			})
+		})
+		iconButton(icX, "关闭设置", false).Style(s.Position(s.Absolute), s.Top(18), s.Right(18)).OnClick(func() { u.settings.Set(false) })
+	})
+	// the part chosen in the directory stays marked until the user scrolls away from it
+	ui.Effect(func() {
+		st := u.scrollOf(u.page.Get())
+		y := st.Y()
+		if st.Scrolling() || u.partPin.Peek() == "" {
+			return
+		}
+		if y < u.pinAt-4 || y > u.pinAt+4 {
+			u.partPin.Set("")
+		}
+	})
+}
+
+// partHead is a part's heading on its page.
+func partHead(part setPart, first bool) ui.Element {
+	var head ui.Element
+	ui.Row().Ref(&head).Style(s.Gap(8), s.Margin(26, 2, 10, 2), s.When(first, s.Margin(8, 2, 10, 2))).Children(func() {
+		ui.Text(part.name).Style(s.FontSize(14), s.FontWeight(s.Semibold))
+		if part.extra != nil {
+			part.extra()
+		}
+	})
+	return head
+}
+
+func settingsCard(fn func()) {
+	ui.Column().Style(s.Background(cSurface), s.BorderWidth(1), s.BorderColor(cLine), s.Radius(12), s.Padding(0, 16)).Children(fn)
+}
+
+// rule divides the rows of a part's card.
+func rule() { ui.Box().Style(s.Height(1), s.NoShrink(true), s.Background(cLine)) }
+
+// setRow is one setting: its name, an optional note under it, and its control beside them.
+func setRow(name, note string, control func()) {
+	ui.Row().Style(s.Justify(s.SpaceBetween), s.Gap(16), s.Padding(12, 0), s.MinHeight(54)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+			ui.Text(name)
+			if note != "" {
+				ui.Text(note).Style(hint, s.LineHeight(1.45))
+			}
+		})
+		control()
+	})
+}
+
+// pickRow is a setting chosen in a select, its note under its name.
+func pickRow(name, note string, sig *ui.Signal[string], opts []opt) {
+	setRow(name, note, func() {
+		ui.Select(sig, labels(opts)).Label(name).Style(s.Width(168), s.NoShrink(true), s.FontSize(13))
+	})
+}
+
+// segRow is a setting chosen in the house segmented control, under its name.
+func segRow(name string, sig *ui.Signal[int], labels ...string) {
+	ui.Column().Style(s.Gap(8), s.Padding(12, 0)).Children(func() {
+		ui.Text(name)
+		segmented(sig, name, labels...)
+	})
+}
+
+func toggle(sig *ui.Signal[bool], name string) func() {
+	return func() { ui.Switch(sig, "").Label(name) }
 }
 
 // openPicker lists the windows to share; picking one starts a share, or switches the running one to it.

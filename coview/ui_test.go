@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -166,9 +167,30 @@ func TestScenes(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	tt.Click("设置")
-	expect("settings", "外观", "跟随系统", "均衡", "垂直同步", "检查更新", "源代码", "以 GPL-3.0 发布")
+	// the settings window: the directory of categories, the chosen one's parts under it
+	expect("settings", "设置目录", "通用", "画面", "声音", "弹幕", "画笔", "外观", "跟随系统", "检查更新", "源代码", "以 GPL-3.0 发布")
+	for _, part := range []string{"外观", "更新", "关于"} {
+		if _, ok := tt.Find(part); !ok {
+			t.Errorf("settings: no %q in the directory", part)
+		}
+	}
+	if tt.HasText("垂直同步") || tt.HasText("显示弹幕") {
+		t.Error("settings: another category's settings on 通用")
+	}
+	tt.Click("画面")
+	expect("settings-picture", "画质", "编码与解码", "显示", "独立窗口", "均衡", "分辨率", "垂直同步", "不在最前面时静音")
+	if tt.HasText("检查更新") {
+		t.Error("settings-picture: 通用 still shows")
+	}
+	tt.Click("显示") // the directory's second level scrolls the page to its part
+	settle()
+	if r, ok := tt.Find("垂直同步"); !ok || r.Y > 400 {
+		t.Errorf("settings-picture: 显示 chosen, yet 垂直同步 is at %v", r)
+	}
+	tt.Click("声音")
+	expect("settings-sound", "音量", "共享内容")
 	if voice.Available() {
-		expect("settings-voice", "语音", "麦克风", "扬声器", "说话方式", "自动检测", "降噪")
+		expect("settings-voice", "语音", "麦克风", "扬声器", "说话方式", "自动检测", "降噪", "播放别人的音效")
 		if tt.HasText("说话键") {
 			t.Error("settings-voice: a talk key with speech detection")
 		}
@@ -183,7 +205,10 @@ func TestScenes(t *testing.T) {
 		}
 		u.talkMode.Set(0)
 	}
-	expect("settings-overlay", "弹幕", "显示弹幕", "聊天同时发成弹幕", "字号", "速度", "显示区域", "不透明度", "画笔", "颜色", "粗细", "形状", "笔迹停留", "一直保留")
+	tt.Click("弹幕")
+	expect("settings-danmaku", "显示", "样式", "显示弹幕", "聊天同时发成弹幕", "字号", "速度", "显示区域", "不透明度")
+	tt.Click("画笔")
+	expect("settings-pen", "共享时", "笔", "怎么画", "颜色", "粗细", "形状", "笔迹停留", "一直保留")
 	u.ov.dmSize.Set(2)
 	u.ov.danmakuSend.Set(false)
 	for i := 0; readPrefs(dir).Danmaku.Size != 3 || !readPrefs(dir).Danmaku.Private; i++ { // saved off the main thread
@@ -300,7 +325,7 @@ func TestScenes(t *testing.T) {
 	}
 	ctrl.mu.Lock()
 	st := *ctrl.state
-	st.Features = []string{featureChat, featureVoice}
+	st.Features = []string{featureChat, featureVoice, featureMusic}
 	st.Members = slices.Clone(st.Members)
 	st.Members[0].Voice, st.Members[0].Slot = true, 0
 	st.Members[2].Voice, st.Members[2].Slot, st.Members[2].Muted = true, 1, true
@@ -324,8 +349,187 @@ func TestScenes(t *testing.T) {
 		expect("voice-muted", "麦克风已关闭")
 	}
 
+	// background music: 阿花 plays a song; then we play one, and open the mixer and the library
+	ctrl.mu.Lock()
+	ctrl.lastOK = time.Now() // the room is not there: not long enough to give up on it
+	ctrl.mu.Unlock()
+	if voice.Available() { // the card shows only where CoView has sound
+		// where Windows can record one program (10 2004 or later), the card offers the music apps too
+		pickSong := "选一首歌放给大家听"
+		if appAudioSupported() {
+			pickSong = "选一首歌，或者放音乐软件的声音"
+		}
+		expect("music-none", "声音", "背景音乐", pickSong)
+		ctrl.mu.Lock()
+		st := *ctrl.state
+		st.Music = &Music{DJ: st.Members[2].ID, Title: "晴天", Seq: 1}
+		ctrl.state = &st
+		ctrl.mu.Unlock()
+		u.refresh()
+		expect("music-theirs", "晴天", st.Members[2].Name+" 在放")
+		// ours: a player 63 s into a song of 223, that nothing reads from
+		done := make(chan struct{})
+		close(done)
+		ctrl.mu.Lock()
+		st = *ctrl.state
+		st.Music = &Music{DJ: st.You, Title: "稻香", Seq: 2}
+		ctrl.state = &st
+		ctrl.music = &musicPlayer{songs: []Song{{Title: "稻香"}}, cur: songMark{song: 0, offset: 63, frames: 223 * voice.Rate},
+			wake: make(chan struct{}, 1), finished: done}
+		ctrl.musicTitle = "稻香"
+		ctrl.mu.Unlock()
+		u.refresh()
+		expect("music-mine", "稻香", "你在放 · 1:03 / 3:43")
+		for _, b := range []string{"上一首", "暂停", "下一首", "停止播放"} {
+			if _, ok := tt.Find(b); !ok {
+				t.Errorf("music-mine: no %q button", b)
+			}
+		}
+	}
+	if voice.Available() { // the mixer's button shows only where CoView has sound
+		tt.Click("声音控制台：分别调节共享内容、背景音乐和语音的音量")
+		expect("mixer", "声音控制台", "共享内容", "语音", "有人说话时压低")
+	}
+	u.lvMusic.Set(50)
+	u.duck.Set(false)
+	for i := 0; !reflect.DeepEqual(readPrefs(dir).Sound, SoundPrefs{Music: 50, NoDuck: true}); i++ { // saved off the main thread
+		if i == 100 {
+			t.Errorf("mixer levels not saved: %+v", readPrefs(dir).Sound)
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	u.mixOpen.Set(false)
+	lib := filepath.Join(dir, "歌")
+	writeTone(t, filepath.Join(lib, "稻香.mp3.wav"), 8000, 1, 440, 0.1)
+	writeTone(t, filepath.Join(lib, "晴天.wav"), 8000, 1, 440, 0.1)
+	if err := ctrl.SetMusicLibrary(lib); err != nil {
+		t.Fatal(err)
+	}
+	u.refresh()
+	u.library.Set(true)
+	expect("library", "音乐库", lib, "稻香.mp3", "晴天", "换文件夹…", "随机")
+	u.songQuery.Set("晴")
+	settle()
+	if tt.HasText("稻香.mp3") {
+		t.Error("library: a song the search leaves out still shows")
+	}
+	// a program's sound, where Windows can record one: the programs making sound, then ours playing
+	var apps fakeApps
+	apps.install(t)
+	u.refresh()
+	if voice.Available() {
+		settle()
+		if err := tt.Click("音乐软件"); err != nil {
+			t.Error(err)
+		}
+		for end := time.Now().Add(3 * time.Second); len(u.apps.Peek()) == 0 && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+			settle() // the list comes from a goroutine of its own
+		}
+		expect("library-apps", "音乐库", "本地音乐", "网易云音乐", "稻香 - 周杰伦", "微信", "现在没有声音", "它的声音会原样放给大家听，别的声音不会。切歌、暂停在那个软件里操作。")
+		if u.appPick.Peek() != "42" {
+			t.Errorf("library-apps: %q chosen, want the program playing", u.appPick.Peek())
+		}
+	}
+	u.library.Set(false)
+	ctrl.mu.Lock()
+	st = *ctrl.state
+	st.Music = nil
+	ctrl.state = &st
+	ctrl.endMusic()
+	ctrl.mu.Unlock()
+	u.refresh()
+	if voice.Available() {
+		ctrl.mu.Lock()
+		ctrl.lastOK = time.Now()
+		st = *ctrl.state
+		st.Music = &Music{DJ: st.You, Title: "稻香 - 周杰伦", Seq: 3}
+		ctrl.state = &st
+		ctrl.app = &appCapture{pid: 42, name: "网易云音乐", closed: make(chan struct{})}
+		ctrl.musicTitle, ctrl.musicSeq, ctrl.musicSince = "稻香 - 周杰伦", 3, time.Now()
+		ctrl.mu.Unlock()
+		u.refresh()
+		expect("music-app", "稻香 - 周杰伦", "你在放「网易云音乐」的声音")
+		if _, ok := tt.Find("停止播放"); !ok {
+			t.Error("music-app: no 停止播放 button")
+		}
+		for _, b := range []string{"上一首", "暂停", "下一首"} {
+			if _, ok := tt.Find(b); ok {
+				t.Errorf("music-app: a %q button for a program's sound", b)
+			}
+		}
+		ctrl.mu.Lock()
+		st = *ctrl.state
+		st.Music = nil
+		ctrl.state = &st
+		ctrl.endMusic()
+		ctrl.mu.Unlock()
+		u.refresh()
+	}
+
+	// the effects board: the board's own sounds, then editing it; a member's effects muted
+	ctrl.mu.Lock()
+	ctrl.lastOK = time.Now()
+	st = *ctrl.state
+	st.Features = append(slices.Clone(st.Features), featureSfx)
+	ctrl.state = &st
+	ctrl.sfxLast, ctrl.sfxLastAt = SfxPlay{From: st.Members[2].ID, Name: "掌声"}, time.Now()
+	ctrl.mu.Unlock()
+	u.refresh()
+	if voice.Available() {
+		tt.Resize(1280, 1300) // the members too, under the sound
+		expect("sfx", "音效板", "叮", "咚", "掌声", "胜利", "错误", st.Members[2].Name+"：掌声", "大家都听得到。Ctrl+Alt+1~9 按前 9 个，在游戏里也能按。")
+		if _, ok := tt.Find("屏蔽 " + st.Members[2].Name + " 的音效"); !ok {
+			t.Error("sfx: no way to mute a member's effects")
+		}
+		if err := tt.Click("屏蔽 " + st.Members[2].Name + " 的音效"); err != nil {
+			t.Error(err)
+		}
+		settle()
+		if !ctrl.SfxMuted(st.Members[2].ID) {
+			t.Error("sfx: muting a member's effects did not reach the controller")
+		}
+		if err := tt.Click("编辑音效板"); err != nil {
+			t.Error(err)
+		}
+		expect("sfx-edit", "添加", "恢复默认音效", "Ctrl+Alt+1~9 快捷键")
+		if err := tt.Click("删除 叮"); err != nil {
+			t.Error(err)
+		}
+		for i := 0; len(ctrl.Pads()) != len(builtinSounds)-1; i++ {
+			if i == 100 {
+				t.Fatalf("sfx-edit: a sound deleted stays: %+v", ctrl.Pads())
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		u.refresh()
+		settle()
+		if tt.HasText("叮") {
+			t.Error("sfx-edit: the sound deleted still shows")
+		}
+		if err := tt.Click("恢复默认音效"); err != nil {
+			t.Error(err)
+		}
+		for i := 0; len(ctrl.Pads()) != len(builtinSounds); i++ {
+			if i == 100 {
+				t.Fatalf("sfx-edit: reset did not bring the board's sounds back: %+v", ctrl.Pads())
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		tt.Click("完成")
+		tt.Click("声音控制台：分别调节共享内容、背景音乐和语音的音量")
+		expect("mixer-sfx", "音效", "播放别人的音效")
+		u.mixOpen.Set(false)
+		tt.Resize(1280, 800)
+	}
+
 	tt.Resize(560, 760)
 	expect("room-narrow", "周五电影夜")
+	// the settings in a narrow window: the directory keeps the categories alone
+	tt.Click("设置")
+	expect("settings-narrow", "设置目录", "通用", "画笔")
+	tt.Click("关闭设置")
+	settle()
 	tt.Resize(1280, 800)
 
 	// a toast in the room sits above the chat's line to write in

@@ -45,7 +45,7 @@ const (
 	uiFont      = "Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI, PingFang SC, Noto Sans CJK SC"
 )
 
-// overlayState is the settings of the bullet comments and the pen, which the settings drawer, the
+// overlayState is the settings of the bullet comments and the pen, which the settings window, the
 // bar under the picture and the overlay share. Like all signals, it lives on the UI goroutine,
 // which every window shares.
 type overlayState struct {
