@@ -708,6 +708,11 @@ func TestOverlayShare(t *testing.T) {
 
 	st.penOn.Set(true)
 	tt.Advance(500 * time.Millisecond)
+	if r, ok := tt.Find("画笔工具"); ok {
+		t.Errorf("the pen's tools at %+v over the shared window, while the sharer's toolbar has them", r)
+	}
+	st.barOn.Set(false) // 显示共享工具栏 off: the overlay has them again
+	tt.Advance(500 * time.Millisecond)
 	if r, ok := tt.Find("画笔工具"); !ok || r.Y+r.H < 600 {
 		t.Errorf("the toolbar at %+v, want at the window's bottom", r)
 	}
@@ -810,8 +815,121 @@ func TestSharerControls(t *testing.T) {
 		t.Errorf("strokes hidden: pen %v, hotkeys %v", u.ov.penOn.Peek(), held())
 	}
 	u.ov.inkOnShare.Set(true)
+	tt.Advance(100 * time.Millisecond)
+	// another program holds Ctrl+Alt+P: Windows says so as CoView asks for it, and the page tells
+	u.hot.taken(hkPen.id, false)
+	u.hot.taken(hkDanmaku.id, true)
+	tt.Advance(100 * time.Millisecond)
+	if !tt.HasText("Ctrl+Alt+P 被别的程序占用了，在 CoView 里不起作用，请用按钮或共享工具栏。") || tt.HasText("按 Ctrl+Alt+P 开始画") {
+		t.Errorf("hotkey lost: %q", tt.Texts())
+	}
 	setShare(nil) // the share ends
-	if held() != [3]bool{} || tt.HasText("在共享的窗口上画") {
-		t.Errorf("after the share: hotkeys %v", held())
+	if held() != [3]bool{} || tt.HasText("在共享的窗口上画") || u.hotLost.Peek() != 0 {
+		t.Errorf("after the share: hotkeys %v, lost %b", held(), u.hotLost.Peek())
+	}
+	u.hot.taken(hkPen.id, false) // an answer from before it was let go
+	tt.Advance(100 * time.Millisecond)
+	if u.hotLost.Peek() != 0 {
+		t.Errorf("a late answer marked a hotkey not held as lost: %b", u.hotLost.Peek())
+	}
+}
+
+// TestInkGrows: another's line, which comes in pieces, grows smoothly from what it showed to all
+// of it over about as long as the pieces take to come, never jumping back; a shape's far end
+// glides; a line that comes whole, or done, shows at once.
+func TestInkGrows(t *testing.T) {
+	t0 := time.Unix(1000, 0)
+	pts := [][2]float32{{0, 0}, {.1, 0}, {.2, 0}, {.3, 0}, {.4, 0}, {.5, 0}}
+	free := func(n int) InkStroke { return InkStroke{ID: "c-1", Shape: "free", Pts: pts[:n]} }
+	ends := func(s InkStroke) (int, [2]float32) { return len(s.Pts), s.Pts[len(s.Pts)-1] }
+	l := &inkLine{}
+	l.grow(free(3), t0, false)
+	if n, z := ends(l.showing(t0)); n != 1 || z != pts[0] {
+		t.Errorf("as it came: %d points to %v, want its first alone", n, z)
+	}
+	if n, z := ends(l.showing(t0.Add(inkPaceFirst / 2))); n != 2 || z != [2]float32{.05, 0} {
+		t.Errorf("halfway: %d points to %v, want 2 to halfway to the second", n, z)
+	}
+	t1 := t0.Add(40 * time.Millisecond)
+	before := l.showing(t1)
+	l.grow(free(6), t1, false)
+	after := l.showing(t1)
+	if n, z := ends(after); n != len(before.Pts) || math.Abs(float64(z[0]-before.Pts[len(before.Pts)-1][0])) > 1e-5 {
+		t.Errorf("as more came: %d points to %v, but showed %d to %v the moment before", n, z, len(before.Pts), before.Pts[len(before.Pts)-1])
+	}
+	if l.pace != 45*time.Millisecond {
+		t.Errorf("pace %v, want 45ms: between the first's and the gap since", l.pace)
+	}
+	if n, _ := ends(l.showing(t1.Add(l.pace))); n != 6 {
+		t.Errorf("a pace on: %d points, want all 6", n)
+	}
+	// a box: its far corner glides
+	box := &inkLine{}
+	box.grow(InkStroke{Shape: "rect", Pts: [][2]float32{{0, 0}, {.2, .2}}}, t0, false)
+	if _, z := ends(box.showing(t0)); z != [2]float32{.2, .2} {
+		t.Errorf("a new box shows to %v, want all of it", z)
+	}
+	box.grow(InkStroke{Shape: "rect", Pts: [][2]float32{{0, 0}, {.4, .4}}}, t0.Add(30*time.Millisecond), false)
+	if _, z := ends(box.showing(t0.Add(30*time.Millisecond + box.pace/2))); math.Abs(float64(z[0]-.3)) > 1e-5 {
+		t.Errorf("a box grown, halfway: its corner at %v, want .3", z)
+	}
+	// whole, or done when it first comes: at once
+	for _, whole := range []bool{true, false} {
+		l := &inkLine{}
+		s := free(6)
+		s.Done = !whole
+		l.grow(s, t0, whole)
+		if n, _ := ends(l.showing(t0)); n != 6 {
+			t.Errorf("came whole %v, done %v: shows %d points, want 6", whole, s.Done, n)
+		}
+	}
+}
+
+// TestOverlayLongStroke: a line held down past inkMaxPoints goes on as a new one from where it
+// got to; it once stopped there, and the user had to press again.
+func TestOverlayLongStroke(t *testing.T) {
+	var sent []InkStroke
+	st := newOverlayState(Prefs{})
+	o := newOverlay(st, func(s InkStroke) { sent = append(sent, s) }, nil)
+	tt := ui.NewTester(o.view, 640, 400)
+	st.penOn.Set(true)
+	tt.Advance(100 * time.Millisecond)
+	moves := 2*inkMaxPoints + 10
+	at := func(i int) (float32, float32) { return 50 + float32(i%250)*2, 30 + float32(i/250)*3 }
+	x, y := at(0)
+	o.pointer(ui.PointerEvent{Kind: ui.PointerPress, X: x, Y: y})
+	for i := 1; i <= moves; i++ {
+		x, y := at(i)
+		o.pointer(ui.PointerEvent{Kind: ui.PointerMove, X: x, Y: y})
+	}
+	o.pointer(ui.PointerEvent{Kind: ui.PointerRelease, X: x, Y: y})
+	last := map[string]InkStroke{}
+	var ids []string
+	for _, s := range sent {
+		if _, ok := last[s.ID]; !ok {
+			ids = append(ids, s.ID)
+		}
+		last[s.ID] = s
+	}
+	if len(ids) != 3 {
+		t.Fatalf("%d lines, want 3", len(ids))
+	}
+	total := 0
+	for i, id := range ids {
+		s := last[id]
+		if !s.Done || len(s.Pts) > inkMaxPoints {
+			t.Errorf("line %s: done %v, %d points", id, s.Done, len(s.Pts))
+		}
+		if i > 0 {
+			prev := last[ids[i-1]]
+			if s.Pts[0] != prev.Pts[len(prev.Pts)-1] {
+				t.Errorf("line %s starts at %v, not where %s ended, %v", id, s.Pts[0], ids[i-1], prev.Pts[len(prev.Pts)-1])
+			}
+			total--
+		}
+		total += len(s.Pts)
+	}
+	if total != moves+1 {
+		t.Errorf("%d points in all, want %d", total, moves+1)
 	}
 }

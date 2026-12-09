@@ -10,17 +10,18 @@ import (
 
 // Prefs are the small things CoView remembers between runs, so they need no retyping.
 type Prefs struct {
-	Nick       string       `json:"nick"`
-	Bio        string       `json:"bio"`        // the one line under the name, "" for none
-	Avatar     string       `json:"avatar"`     // hash of avatar.jpg in the data folder, "" for the name's initial
-	JoinAddr   string       `json:"joinAddr"`   // the room address that last worked
-	ShareApp   string       `json:"shareApp"`   // program of the window last shared, such as vlc.exe
-	ShareTitle string       `json:"shareTitle"` // and its title, to pick the same one of its windows
-	Theme      string       `json:"theme"`      // 外观: "" follows Windows, or light or dark
-	InviteShut bool         `json:"inviteShut"` // the owner folded the invite card away
-	Voice      VoicePrefs   `json:"voice"`
-	Danmaku    DanmakuPrefs `json:"danmaku"`
-	Pen        PenPrefs     `json:"pen"`
+	Nick       string        `json:"nick"`
+	Bio        string        `json:"bio"`        // the one line under the name, "" for none
+	Avatar     string        `json:"avatar"`     // hash of avatar.jpg in the data folder, "" for the name's initial
+	JoinAddr   string        `json:"joinAddr"`   // the room address that last worked
+	ShareApp   string        `json:"shareApp"`   // program of the window last shared, such as vlc.exe
+	ShareTitle string        `json:"shareTitle"` // and its title, to pick the same one of its windows
+	Theme      string        `json:"theme"`      // 外观: "" follows Windows, or light or dark
+	InviteShut bool          `json:"inviteShut"` // the owner folded the invite card away
+	Voice      VoicePrefs    `json:"voice"`
+	Danmaku    DanmakuPrefs  `json:"danmaku"`
+	Pen        PenPrefs      `json:"pen"`
+	ShareBar   SharebarPrefs `json:"shareBar"`
 }
 
 // DanmakuPrefs are how bullet comments (弹幕) cross the picture, and whether the user's chat
@@ -46,6 +47,11 @@ type PenPrefs struct {
 	// 共享时显示在我的窗口上 is off: while the user shares, the others' strokes do not show on the
 	// shared window on their screen, and they cannot draw there
 	NotOnShare bool `json:"notOnShare,omitempty"`
+}
+
+// SharebarPrefs are the sharer's toolbar's (ui_sharebar.go).
+type SharebarPrefs struct {
+	Hide bool `json:"hide,omitempty"` // 共享工具栏 is off: none shows on the shared window
 }
 
 // choice is a saved choice v of n as an index, def for none or one out of range.

@@ -54,13 +54,15 @@ type overlayState struct {
 	dmSize, dmSpeed, dmArea               *ui.Signal[int]     // indexes into dmSizes, dmSpeeds and dmAreas
 	dmOpacity                             *ui.Signal[float64] // percent
 	penOn                                 *ui.Signal[bool]
-	penColor, penWidth, penShape, penKeep *ui.Signal[int] // indexes into penColors, penWidths, inkShapes and penKeeps
+	penColor, penWidth, penShape, penKeep *ui.Signal[int]  // indexes into penColors, penWidths, inkShapes and penKeeps
+	barOn                                 *ui.Signal[bool] // the sharer's toolbar shows on the shared window (ui_sharebar.go)
 }
 
 // savedOverlay is overlayState as prefs.json keeps it.
 type savedOverlay struct {
 	D DanmakuPrefs
 	P PenPrefs
+	B SharebarPrefs
 }
 
 func newOverlayState(p Prefs) *overlayState {
@@ -77,6 +79,7 @@ func newOverlayState(p Prefs) *overlayState {
 		penOn:    ui.NewSignal(false),
 		penColor: ui.NewSignal(choice(pen.Color, len(penColors), 0)), penWidth: ui.NewSignal(choice(pen.Width, len(penWidths), 1)),
 		penShape: ui.NewSignal(choice(pen.Shape, len(inkShapes), 0)), penKeep: ui.NewSignal(choice(pen.Keep, len(penKeeps), 0)),
+		barOn: ui.NewSignal(!p.ShareBar.Hide),
 	}
 }
 
@@ -87,6 +90,7 @@ func (st *overlayState) saved() savedOverlay {
 			Area: st.dmArea.Get() + 1, Opacity: int(st.dmOpacity.Get() + .5), NotOnShare: !st.dmOnShare.Get()},
 		P: PenPrefs{Color: st.penColor.Get() + 1, Width: st.penWidth.Get() + 1, Shape: st.penShape.Get() + 1, Keep: st.penKeep.Get() + 1,
 			NotOnShare: !st.inkOnShare.Get()},
+		B: SharebarPrefs{Hide: !st.barOn.Get()},
 	}
 }
 
@@ -112,13 +116,14 @@ func bulletsIn(msgs []ChatMessage) []ChatMessage {
 
 // overlayWindow is the window over the picture, and what it shows.
 type overlayWindow struct {
-	win   *mygo.Window // nil in tests
-	hwnd  uintptr
-	main  uintptr
-	st    *overlayState
-	draw  func(InkStroke) // sends a stroke of ours to the room (Controller.DrawInk)
-	clear func()          // takes ours away there (Controller.ClearInk)
-	kick  func()          // asks the placer to look again (Controller.kick)
+	win    *mygo.Window // nil in tests
+	hwnd   uintptr
+	main   uintptr
+	st     *overlayState
+	draw   func(InkStroke) // sends a stroke of ours to the room (Controller.DrawInk)
+	clear  func()          // takes ours away there (Controller.ClearInk)
+	kick   func()          // asks the placer to look again (Controller.kick)
+	resync func()          // asks the room for all its ink again (Controller.ResyncInk)
 
 	// on the placer's goroutine
 	shown   bool
@@ -127,6 +132,12 @@ type overlayWindow struct {
 	hidden  atomic.Bool // out of sight: bullet comments that come meanwhile are not kept for later
 	onShare atomic.Bool // it covers the window the user shares, not a picture
 	showOn  atomic.Bool // the settings show bullet comments or strokes over the window the user shares
+	// busy: it has bullet comments or strokes to show, or the pen is on (set on the UI goroutine).
+	// Over the shared window it shows only then, and overlayLinger after it last painted: a window
+	// over a game, even a clear one, can keep Windows from handing the game's frames to the
+	// display directly.
+	busy    atomic.Bool
+	painted atomic.Int64 // when it last painted, in Unix nanoseconds (UI goroutine)
 
 	mu    sync.Mutex
 	c     *ui.Context // once its view ran
@@ -149,9 +160,9 @@ func newOverlay(st *overlayState, draw func(InkStroke), clear func()) *overlayWi
 }
 
 // openOverlay makes the overlay, hidden until the placer has a picture for it to cover.
-func (c *Controller) openOverlay(main *mygo.Window, st *overlayState) {
+func (c *Controller) openOverlay(main *mygo.Window, st *overlayState) *overlayWindow {
 	o := newOverlay(st, c.DrawInk, c.ClearInk)
-	o.kick = c.kick
+	o.kick, o.resync = c.kick, c.ResyncInk
 	o.main = main.NativeHandle()
 	o.owner = o.main
 	o.win = mygo.NewWindow(mygo.WindowOptions{Title: "CoView 弹幕和画笔", Width: 320, Height: 180, Parent: main,
@@ -176,6 +187,7 @@ func (c *Controller) openOverlay(main *mygo.Window, st *overlayState) {
 			}
 		}
 	}()
+	return o
 }
 
 // coverViewer keeps the overlay exactly over the viewer's picture, inside CoView's window
@@ -213,6 +225,7 @@ func (o *overlayWindow) coverViewer(viewer uintptr, embedded, inside bool) {
 		}
 		coverWindow(o.hwnd, viewer)
 	}
+	o.hidden.Store(!show)
 	o.setShown(show)
 	if show && alone {
 		stackOver(o.hwnd, viewer)
@@ -220,16 +233,19 @@ func (o *overlayWindow) coverViewer(viewer uintptr, embedded, inside bool) {
 }
 
 // coverShared keeps the overlay over the window the user shares (0: none), on their screen, while
-// the settings show anything there. Like Moonlight's own window, it belongs to another program:
-// the overlay is owned by nothing and kept right above it in the order of windows.
-func (o *overlayWindow) coverShared(target uintptr) {
+// the settings show anything there and there is something to show. Like Moonlight's own window,
+// it belongs to another program: the overlay is owned by nothing and kept right above it in the
+// order of windows. It returns the window the sharer's toolbar goes above: the overlay while it
+// shows, else target.
+func (o *overlayWindow) coverShared(target uintptr) uintptr {
 	if o == nil || o.win == nil {
-		return
+		return target
 	}
 	o.setMode(target != 0)
-	want := target != 0 && o.showOn.Load()
-	o.follow.Store(want)
-	show := want && windowVisible(target) && !windowMinimized(int64(target))
+	seen := target != 0 && o.showOn.Load() && windowVisible(target) && !windowMinimized(int64(target))
+	o.hidden.Store(!seen)
+	show := seen && (o.busy.Load() || time.Since(time.Unix(0, o.painted.Load())) < overlayLinger)
+	o.follow.Store(show)
 	if show {
 		if o.owner != 0 {
 			setOwner(o.hwnd, 0)
@@ -240,8 +256,17 @@ func (o *overlayWindow) coverShared(target uintptr) {
 	o.setShown(show)
 	if show {
 		stackOver(o.hwnd, target)
+		return o.hwnd
 	}
+	return target
 }
+
+// overlayLinger is how long the overlay stays over the shared window after its last frame, with
+// nothing left to show, before it hides. Windows takes no frame from a window out of sight, and
+// the frame it was handed last keeps the next one waiting once the window shows again, up to a
+// second (mygo's renderer waits on the swap chain): hidden right after a frame, the overlay showed
+// the next stroke a second late. By now Windows took that frame.
+const overlayLinger = time.Second
 
 // setMode tells the overlay whether it covers the shared window or a picture.
 func (o *overlayWindow) setMode(share bool) {
@@ -252,7 +277,6 @@ func (o *overlayWindow) setMode(share bool) {
 }
 
 func (o *overlayWindow) setShown(show bool) {
-	o.hidden.Store(!show)
 	if show != o.shown {
 		o.shown = show
 		if show {
@@ -309,6 +333,16 @@ func (o *overlayWindow) drain() {
 		}
 	}
 	o.layer.Repaint()
+	o.checkBusy()
+}
+
+// checkBusy notes whether the overlay has anything to show, and has the placer show or hide it
+// over the shared window when that changes. UI goroutine.
+func (o *overlayWindow) checkBusy() {
+	busy := o.st.penOn.Peek() || len(o.flying)+len(o.waiting) > 0 && o.bulletsOn() || len(o.ink) > 0 && o.inkOn()
+	if o.busy.Swap(busy) != busy && o.kick != nil {
+		o.kick()
+	}
 }
 
 // takeInk brings the others' strokes in line with what the room says changed.
@@ -329,11 +363,26 @@ func (o *overlayWindow) takeInk(a inkAnswer, you string, now time.Time) {
 	if len(gone) > 0 {
 		o.dropInk(func(l *inkLine) bool { return gone[l] })
 	}
+	lost := false
 	for _, s := range a.Strokes {
-		if s.From == you || len(s.Pts) == 0 {
+		if s.From == you {
 			continue // ours we have as we draw them
 		}
 		l := o.theirs[s.ID]
+		if s.Start > 0 { // a free line grown: its points from s.Start on
+			if l == nil || s.Start > len(l.Pts) {
+				lost = true // we let it go, or missed some of it
+				continue
+			}
+			if s.Start == len(l.Pts) {
+				s.Pts = append(l.Pts, s.Pts...) // only this goroutine reads them
+			} else {
+				s.Pts = append(l.Pts[:s.Start:s.Start], s.Pts...)
+			}
+			s.Start = 0
+		} else if len(s.Pts) == 0 {
+			continue
+		}
 		if l == nil {
 			l = &inkLine{}
 			o.theirs[s.ID] = l
@@ -342,7 +391,10 @@ func (o *overlayWindow) takeInk(a inkAnswer, you string, now time.Time) {
 		if s.Done && !l.Done {
 			l.ended = now
 		}
-		l.InkStroke, l.seen = s, now
+		l.grow(s, now, a.Reset)
+	}
+	if lost && o.resync != nil {
+		o.resync()
 	}
 }
 
@@ -395,6 +447,7 @@ func (o *overlayWindow) view() {
 		if !on {
 			o.penUp()
 		}
+		o.checkBusy()
 	})
 	ui.Effect(func() { // what paint reads
 		st.danmakuOn.Get()
@@ -407,6 +460,7 @@ func (o *overlayWindow) view() {
 		st.penOn.Get()
 		o.sharing.Get()
 		o.layer.Repaint()
+		o.checkBusy()
 	})
 	o.mu.Lock()
 	o.c = c
@@ -479,6 +533,8 @@ func (o *overlayWindow) paint(p *ui.Painter, r ui.Rect) {
 	case next > 0:
 		p.RepaintAfter(next)
 	}
+	o.painted.Store(time.Now().UnixNano())
+	o.checkBusy() // the last stroke faded, or the last bullet comment flew off
 }
 
 // soonest is the sooner of two times to paint again, where -1 is never.
@@ -594,6 +650,76 @@ type inkLine struct {
 	mine  bool
 	seen  time.Time // when it last changed here
 	ended time.Time // when it came done here; zero while it is drawn
+	// Another's line comes in pieces, as often as the network lets it: drawn as they come, it grew
+	// in jerks. It grows smoothly instead, over pace from when its last piece came (seen): from
+	// what it showed then (from points of a free line, a shape's far end at fromEnd) to all of it.
+	from    float64
+	fromEnd [2]float32
+	pace    time.Duration
+}
+
+// How long another's line takes to show a piece that came: about as long as the pieces take to
+// come, which it shows them one piece late. The first piece takes inkPaceFirst.
+const (
+	inkPaceFirst = 50 * time.Millisecond
+	inkPaceMin   = 16 * time.Millisecond
+	inkPaceMax   = 150 * time.Millisecond
+)
+
+// grow takes in s, the line as it came now, and has it grow smoothly from what it shows to all of
+// it; at once when it comes whole, or anew (a new line, gone or done is drawn at once).
+func (l *inkLine) grow(s InkStroke, now time.Time, whole bool) {
+	if len(l.Pts) == 0 || whole {
+		l.InkStroke, l.seen, l.pace = s, now, 0
+		if !whole && !s.Done && s.Shape == inkShapes[0] {
+			l.from, l.pace = 0, inkPaceFirst
+		}
+		return
+	}
+	shown := l.showing(now)
+	gap := min(max(now.Sub(l.seen), inkPaceMin), inkPaceMax)
+	if l.pace > 0 {
+		gap = (l.pace + gap) / 2
+	}
+	l.from, l.fromEnd = float64(len(shown.Pts)), shown.Pts[len(shown.Pts)-1]
+	if shown.Shape == inkShapes[0] && len(shown.Pts) > 1 && len(shown.Pts) <= len(l.Pts) && shown.Pts[len(shown.Pts)-1] != l.Pts[len(shown.Pts)-1] {
+		l.from-- // the last one shown is partway to the next
+		a, b := l.Pts[len(shown.Pts)-2], l.Pts[len(shown.Pts)-1]
+		z := shown.Pts[len(shown.Pts)-1]
+		if d := math.Hypot(float64(b[0]-a[0]), float64(b[1]-a[1])); d > 0 {
+			l.from += math.Hypot(float64(z[0]-a[0]), float64(z[1]-a[1])) / d
+		}
+	}
+	l.InkStroke, l.seen, l.pace = s, now, gap
+	l.from = min(l.from, float64(len(s.Pts)))
+}
+
+// showing is as much of the line as shows at now.
+func (l *inkLine) showing(now time.Time) InkStroke {
+	f := 1.0
+	if l.pace > 0 {
+		f = float64(now.Sub(l.seen)) / float64(l.pace)
+	}
+	if l.mine || f >= 1 || len(l.Pts) == 0 {
+		return l.InkStroke
+	}
+	f = max(f, 0)
+	s := l.InkStroke
+	if s.Shape != inkShapes[0] {
+		a, z := l.fromEnd, s.Pts[len(s.Pts)-1]
+		end := [2]float32{a[0] + (z[0]-a[0])*float32(f), a[1] + (z[1]-a[1])*float32(f)}
+		s.Pts = [][2]float32{s.Pts[0], end}
+		return s
+	}
+	n := l.from + (float64(len(s.Pts))-l.from)*f // points shown, the last maybe partway
+	k := min(max(int(n), 1), len(s.Pts))
+	pts := s.Pts[:k:k]
+	if t := n - float64(k); t > 0 && k < len(s.Pts) {
+		a, b := s.Pts[k-1], s.Pts[k]
+		pts = append(pts, [2]float32{a[0] + (b[0]-a[0])*float32(t), a[1] + (b[1]-a[1])*float32(t)})
+	}
+	s.Pts = pts
+	return s
 }
 
 // paintInk draws the strokes, fading those whose time is running out, and returns when to paint
@@ -626,9 +752,13 @@ func (o *overlayWindow) paintInk(p *ui.Painter, vr ui.Rect, now time.Time) time.
 		if !show {
 			continue
 		}
-		drawStroke(p, l.InkStroke, vr, alpha)
+		shown := l.showing(now)
+		if len(shown.Pts) != len(l.Pts) || shown.Pts[len(shown.Pts)-1] != l.Pts[len(l.Pts)-1] {
+			next = 0 // still growing
+		}
+		drawStroke(p, shown, vr, alpha)
 		if !l.mine && !l.Done {
-			nameTag(p, l.InkStroke, vr)
+			nameTag(p, shown, vr)
 		}
 	}
 	clear(o.ink[len(keep):])
@@ -718,11 +848,9 @@ func (o *overlayWindow) pointer(ev ui.PointerEvent) {
 			return
 		}
 		o.penUp()
-		o.n++
 		st := o.st
-		o.drawing = &inkLine{InkStroke: InkStroke{ID: strconv.Itoa(o.n), Color: penColors[st.penColor.Peek()], Width: penWidths[st.penWidth.Peek()],
-			Shape: inkShapes[st.penShape.Peek()], Life: penKeeps[st.penKeep.Peek()], Pts: [][2]float32{pt}}, mine: true, seen: o.now()}
-		o.ink = append(o.ink, o.drawing)
+		o.penDown(pt, InkStroke{Color: penColors[st.penColor.Peek()], Width: penWidths[st.penWidth.Peek()],
+			Shape: inkShapes[st.penShape.Peek()], Life: penKeeps[st.penKeep.Peek()]})
 	case ui.PointerMove:
 		l := o.drawing
 		if l == nil {
@@ -732,8 +860,13 @@ func (o *overlayWindow) pointer(ev ui.PointerEvent) {
 			l.Pts = [][2]float32{l.Pts[0], pt} // a new slice: the one sent may still be on its way
 		} else {
 			last := l.Pts[len(l.Pts)-1]
-			if len(l.Pts) >= inkMaxPoints || math.Hypot(float64((pt[0]-last[0])*o.video.W), float64((pt[1]-last[1])*o.video.H)) < 1.5 {
+			if math.Hypot(float64((pt[0]-last[0])*o.video.W), float64((pt[1]-last[1])*o.video.H)) < 1.5 {
 				return
+			}
+			if len(l.Pts) >= inkMaxPoints { // as long as a line goes: it goes on as a new one
+				o.penUp()
+				o.penDown(last, l.InkStroke)
+				l = o.drawing
 			}
 			l.Pts = append(l.Pts, pt) // past the length sent, so what was sent stays as it was
 		}
@@ -749,6 +882,14 @@ func (o *overlayWindow) pointer(ev ui.PointerEvent) {
 	}
 	o.send(o.drawing)
 	o.layer.Repaint()
+}
+
+// penDown starts a stroke of ours at pt, drawn as like is.
+func (o *overlayWindow) penDown(pt [2]float32, like InkStroke) {
+	o.n++
+	o.drawing = &inkLine{InkStroke: InkStroke{ID: strconv.Itoa(o.n), Color: like.Color, Width: like.Width,
+		Shape: like.Shape, Life: like.Life, Pts: [][2]float32{pt}}, mine: true, seen: o.now()}
+	o.ink = append(o.ink, o.drawing)
 }
 
 // penUp ends the stroke being drawn, if any.
@@ -773,6 +914,7 @@ func (o *overlayWindow) clearMine() {
 		o.clear()
 	}
 	o.layer.Repaint()
+	o.checkBusy()
 }
 
 var (
@@ -799,7 +941,8 @@ var (
 )
 
 // toolbar is the pen's: its color, width and shape, taking away what the user drew, and leaving
-// the pen, at the bottom of the picture, where bullet comments do not cross.
+// the pen, at the bottom of the picture, where bullet comments do not cross. Over the window the
+// user shares, the sharer's toolbar has them instead, while it is on (ui_sharebar.go).
 func (o *overlayWindow) toolbar(c *ui.Context) {
 	st := o.st
 	pic := ui.NewMemo(func() ui.Rect {
@@ -807,6 +950,32 @@ func (o *overlayWindow) toolbar(c *ui.Context) {
 		shows, _ := frames(sz.Width, sz.Height, o.sharing.Get())
 		return shows
 	})
+	ui.Show(func() bool { return st.penOn.Get() && !(o.sharing.Get() && st.barOn.Get()) }, func() {
+		ui.Row().PassThrough(true).Style(s.Position(s.Absolute), s.Justify(s.Center), s.Dynamic(func() s.Attr {
+			r := pic.Get()
+			return s.Of(s.Left(r.X), s.Bottom(c.Size().Get().Height-r.Y-r.H+12), s.Width(s.Px(r.W)))
+		})).Children(func() {
+			// on a small picture it takes two rows
+			ui.Row().Label("画笔工具").Style(s.Wrap(true), s.Justify(s.Center), s.MaxWidth(func() s.Length { return s.Px(max(0, pic.Get().W-16)) }),
+				toolCard, ui.Animate(quick), s.Enter(s.Opacity(0), s.Y(8)), s.Exit(s.Opacity(0))).Children(func() {
+				penTools(st, o.clearMine, func() string {
+					if o.sharing.Get() {
+						return "退出画笔（Esc 或 " + hkPen.name + "）"
+					}
+					return "退出画笔（P）"
+				})
+			})
+		})
+	})
+}
+
+// toolCard is the dark card the pen's tools sit on, over the picture or the shared window.
+var toolCard = s.Of(s.Gap(2), s.Padding(6), s.Radius(12), s.Background(s.RGBA(22, 23, 28, .88)),
+	s.BorderWidth(1), s.BorderColor(s.RGBA(255, 255, 255, .1)), s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Spread: -6, Color: s.RGBA(0, 0, 0, .5)}))
+
+// penTools are the pen's buttons: its colors, widths and shapes, the eraser, which takes away what
+// the user drew (clearMine), and leaving the pen, whose tooltip is exitTip.
+func penTools(st *overlayState, clearMine func(), exitTip func() string) {
 	sep := func() {
 		ui.Box().Style(s.Width(1), s.Height(18), s.Margin(0, 4), s.Background(s.RGBA(255, 255, 255, .18)))
 	}
@@ -814,42 +983,24 @@ func (o *overlayWindow) toolbar(c *ui.Context) {
 		ui.ButtonBase().Label(name).Tooltip(name).Selected(func() bool { return sig.Get() == i }).Style(toolBtn).
 			OnClick(func() { sig.Set(i) }).Children(look)
 	}
-	ui.Show(st.penOn.Get, func() {
-		ui.Row().PassThrough(true).Style(s.Position(s.Absolute), s.Justify(s.Center), s.Dynamic(func() s.Attr {
-			r := pic.Get()
-			return s.Of(s.Left(r.X), s.Bottom(c.Size().Get().Height-r.Y-r.H+12), s.Width(s.Px(r.W)))
-		})).Children(func() {
-			// on a small picture it takes two rows
-			ui.Row().Label("画笔工具").Style(s.Wrap(true), s.Justify(s.Center), s.MaxWidth(func() s.Length { return s.Px(max(0, pic.Get().W-16)) }),
-				s.Gap(2), s.Padding(6), s.Radius(12), s.Background(s.RGBA(22, 23, 28, .88)),
-				s.BorderWidth(1), s.BorderColor(s.RGBA(255, 255, 255, .1)), s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Spread: -6, Color: s.RGBA(0, 0, 0, .5)}),
-				ui.Animate(quick), s.Enter(s.Opacity(0), s.Y(8)), s.Exit(s.Opacity(0))).Children(func() {
-				for i, col := range penColors {
-					pick(st.penColor, i, penColorNames[i], func() {
-						ui.Box().Style(s.Width(16), s.Height(16), s.Radius(8), s.Background(s.Hex(col)),
-							s.When(func() bool { return st.penColor.Get() == i }, s.Shadow(s.BoxShadow{Spread: 2, Color: s.Hex("#ffffff")})))
-					})
-				}
-				sep()
-				for i, name := range []string{"细", "中", "粗"} {
-					pick(st.penWidth, i, name, func() {
-						d := float32(4 + 3*i)
-						ui.Box().Style(s.Width(d), s.Height(d), s.Radius(d/2), s.Background(s.Hex("#ffffff")))
-					})
-				}
-				sep()
-				for i, ic := range icShapes {
-					pick(st.penShape, i, shapeNames[i], func() { icon(ic, 18) })
-				}
-				sep()
-				ui.ButtonBase().Label("清除我画的").Tooltip("清除我画的").Style(toolBtn).OnClick(o.clearMine).Children(func() { icon(icEraser, 18) })
-				ui.ButtonBase().Label("退出画笔").Tooltip(func() string {
-					if o.sharing.Get() {
-						return "退出画笔（Esc 或 " + hkPen.name + "）"
-					}
-					return "退出画笔（P）"
-				}).Style(toolBtn).OnClick(func() { st.penOn.Set(false) }).Children(func() { icon(icX, 18) })
-			})
+	for i, col := range penColors {
+		pick(st.penColor, i, penColorNames[i], func() {
+			ui.Box().Style(s.Width(16), s.Height(16), s.Radius(8), s.Background(s.Hex(col)),
+				s.When(func() bool { return st.penColor.Get() == i }, s.Shadow(s.BoxShadow{Spread: 2, Color: s.Hex("#ffffff")})))
 		})
-	})
+	}
+	sep()
+	for i, name := range []string{"细", "中", "粗"} {
+		pick(st.penWidth, i, name, func() {
+			d := float32(4 + 3*i)
+			ui.Box().Style(s.Width(d), s.Height(d), s.Radius(d/2), s.Background(s.Hex("#ffffff")))
+		})
+	}
+	sep()
+	for i, ic := range icShapes {
+		pick(st.penShape, i, shapeNames[i], func() { icon(ic, 18) })
+	}
+	sep()
+	ui.ButtonBase().Label("清除我画的").Tooltip("清除我画的").Style(toolBtn).OnClick(clearMine).Children(func() { icon(icEraser, 18) })
+	ui.ButtonBase().Label("退出画笔").Tooltip(exitTip).Style(toolBtn).OnClick(func() { st.penOn.Set(false) }).Children(func() { icon(icX, 18) })
 }

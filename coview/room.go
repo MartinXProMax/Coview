@@ -43,9 +43,11 @@ const featureVoice = "voice"
 
 // featureDanmaku: the owner's CoView keeps ChatMessage.Danmaku, so messages can cross the picture;
 // featureInk: it passes the pen's strokes on (POST /ink, ink.go). Both from 0.3.2.
+// featureInkDelta: it takes and passes on a free line's new points alone (InkStroke.Start), 0.3.3 on.
 const (
-	featureDanmaku = "danmaku"
-	featureInk     = "ink"
+	featureDanmaku  = "danmaku"
+	featureInk      = "ink"
+	featureInkDelta = "ink-delta"
 )
 
 // Member is one CoView in the room. Cert is its identity: the sharer's Sunshine trusts
@@ -380,7 +382,7 @@ func (r *Room) byToken(token string) *Member {
 }
 
 func (r *Room) state(you *Member) RoomState {
-	s := RoomState{Name: r.name, AllowAll: r.allowAll, AllowInvite: r.allowInvite, You: you.ID, Features: []string{featureChat, featureDanmaku, featureInk}}
+	s := RoomState{Name: r.name, AllowAll: r.allowAll, AllowInvite: r.allowInvite, You: you.ID, Features: []string{featureChat, featureDanmaku, featureInk, featureInkDelta}}
 	if r.allowInvite || you.Owner {
 		s.Invite = &Invite{Passcode: r.passcode, Addrs: slices.Clone(r.addrs)}
 	}

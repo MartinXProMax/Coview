@@ -120,6 +120,7 @@ type Controller struct {
 	viewerTitle  string         // names the viewer window after what it shows, when it is a window of its own
 	mainHWND     uintptr        // CoView's own window, which the viewer plays inside (Playback.Embed)
 	overlay      *overlayWindow // bullet comments and the pen over the picture (ui_overlay.go); nil in tests
+	sharebar     *sharebar      // the sharer's toolbar over the window we share (ui_sharebar.go); nil in tests
 	stage        [4]float32     // where in the window it plays: x, y, width, height in DIPs; 0 = not laid out
 	place        chan struct{}
 	firewallOnce sync.Once // asked Windows to let other PCs in, see openFirewall
@@ -135,11 +136,16 @@ type Controller struct {
 	inkMu     sync.Mutex
 	inkToken  string               // the membership whose ink we follow, "" for none
 	inkYou    string               // our member ID in it
-	inkOut    map[string]InkStroke // our strokes changed since we last sent them, by ID
+	inkOut    map[string]InkStroke // our strokes changed since we last sent them, by ID, whole
+	inkSent   map[string]int       // points of our free lines being drawn that the room has, by ID
+	inkDelta  bool                 // the room takes a free line's new points alone (featureInkDelta)
 	inkClear  bool                 // take all ours away, before inkOut
+	inkGen    int                  // counts ClearInk
+	inkResync bool                 // the overlay wants all the room's ink again (ResyncInk)
 	inkKick   chan struct{}
 	inkClient http.Client        // for the long polls of POST /ink
-	inkCancel context.CancelFunc // ends the one waiting
+	inkCancel context.CancelFunc // ends following the room's ink
+	inkPoll   context.CancelFunc // ends the long poll waiting
 }
 
 func NewController(dataDir string, id Identity) *Controller {
@@ -966,7 +972,8 @@ func (c *Controller) kick() {
 }
 
 // placer keeps the viewer window where it belongs: inside CoView's window over the page's stage,
-// or a window of its own, and the overlay over it, or over the window we share. It runs alone and
+// or a window of its own, and the overlay over it, or over the window we share, and the sharer's
+// toolbar on that. It runs alone and
 // off c.mu, as moving another process's window waits for that process.
 func (c *Controller) placer() {
 	var done string
@@ -983,17 +990,18 @@ func (c *Controller) placer() {
 		} else {
 			title, onTop = "", false
 		}
-		overlay := c.overlay
+		overlay, bar := c.overlay, c.sharebar
 		c.mu.Unlock()
 		if hwnd == 0 {
-			overlay.coverShared(shared)
-			continue // no window yet
+			bar.follow(shared, overlay.coverShared(shared)) // the bar goes above the overlay
+			continue                                        // no window yet
 		}
 		if key := fmt.Sprint(hwnd, parent, stage, title, onTop); key != done {
 			placeViewer(hwnd, parent, stage, title, onTop)
 			done = key
 		}
 		overlay.coverViewer(hwnd, parent != 0, stage[2] > 0)
+		bar.follow(shared, shared)
 	}
 }
 

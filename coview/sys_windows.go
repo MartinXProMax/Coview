@@ -41,6 +41,9 @@ var (
 	procGetMessageW           = user32.NewProc("GetMessageW")
 	procPeekMessageW          = user32.NewProc("PeekMessageW")
 	procPostThreadMessageW    = user32.NewProc("PostThreadMessageW")
+	procGetCursorPos          = user32.NewProc("GetCursorPos")
+	procMonitorFromWindow     = user32.NewProc("MonitorFromWindow")
+	procGetMonitorInfoW       = user32.NewProc("GetMonitorInfoW")
 	procDwmGetWindowAttribute = syscall.NewLazyDLL("dwmapi.dll").NewProc("DwmGetWindowAttribute")
 	kernel32                  = syscall.NewLazyDLL("kernel32.dll")
 	procQueryFullImageName    = kernel32.NewProc("QueryFullProcessImageNameW")
@@ -290,11 +293,12 @@ func coverWindow(over, target uintptr) {
 // frame as seen (DWMWA_EXTENDED_FRAME_BOUNDS, with the title bar, without the invisible borders
 // to resize it by), which is what our Sunshine sends of a shared window.
 func coverFrame(over, target uintptr) {
-	const swpNoZOrder, swpNoActivate, swpNoOwnerZOrder, dwmwaExtendedFrameBounds = 0x4, 0x10, 0x200, 9
-	var want [4]int32
-	if r, _, _ := procDwmGetWindowAttribute.Call(target, dwmwaExtendedFrameBounds, uintptr(unsafe.Pointer(&want)), unsafe.Sizeof(want)); r != 0 {
+	const swpNoZOrder, swpNoActivate, swpNoOwnerZOrder = 0x4, 0x10, 0x200
+	f, ok := windowFrame(target)
+	if !ok {
 		return
 	}
+	want := [4]int32{f.L, f.T, f.R, f.B}
 	var got [4]int32
 	for range 2 {
 		if procGetWindowRect.Call(over, uintptr(unsafe.Pointer(&got))); got == want {
@@ -317,8 +321,9 @@ func keepFromCapture(hwnd uintptr, out bool) {
 
 // startHotkeys starts the thread that holds global hotkeys: Windows tells the thread that
 // registered one when it is pressed, so that thread registers them all and waits for word of
-// them. fire runs there. It returns how to register a hotkey or drop it.
-func startHotkeys(fire func(id int)) func(k hotkey, on bool) {
+// them. fire runs there, and so does taken, after each try to register one: Windows refuses a
+// hotkey another program holds. It returns how to register a hotkey or drop it.
+func startHotkeys(fire func(id int), taken func(id int, ok bool)) func(k hotkey, on bool) {
 	const (
 		wmHotkey    = 0x0312
 		wmRegister  = 0x8000 + 1 // WM_APP + 1
@@ -347,7 +352,10 @@ func startHotkeys(fire func(id int)) func(k hotkey, on bool) {
 			case wmHotkey:
 				fire(int(msg.wParam))
 			case wmRegister:
-				procRegisterHotKey.Call(0, msg.wParam, msg.lParam>>16|modNoRepeat, msg.lParam&0xffff)
+				r, _, _ := procRegisterHotKey.Call(0, msg.wParam, msg.lParam>>16|modNoRepeat, msg.lParam&0xffff)
+				if taken != nil {
+					taken(int(msg.wParam), r != 0)
+				}
 			case wmDrop:
 				procUnregisterHotKey.Call(0, msg.wParam)
 			}
@@ -405,4 +413,58 @@ func stackOver(over, target uintptr) {
 func windowVisible(hwnd uintptr) bool {
 	r, _, _ := procIsWindowVisible.Call(hwnd)
 	return r != 0
+}
+
+// windowFrame is hwnd's frame as seen, in pixels (DWMWA_EXTENDED_FRAME_BOUNDS; see coverFrame).
+func windowFrame(hwnd uintptr) (rect, bool) {
+	const dwmwaExtendedFrameBounds = 9
+	var r rect
+	ok, _, _ := procDwmGetWindowAttribute.Call(hwnd, dwmwaExtendedFrameBounds, uintptr(unsafe.Pointer(&r)), unsafe.Sizeof(r))
+	return r, ok == 0
+}
+
+// windowBounds is hwnd's rectangle, in pixels (GetWindowRect).
+func windowBounds(hwnd uintptr) rect {
+	var r rect
+	procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&r)))
+	return r
+}
+
+// workArea is the work area of the display hwnd is most on: the display without the taskbar.
+func workArea(hwnd uintptr) rect {
+	const monitorDefaultToNearest = 2
+	var mi struct { // MONITORINFO
+		size          uint32
+		monitor, work rect
+		flags         uint32
+	}
+	mi.size = uint32(unsafe.Sizeof(mi))
+	m, _, _ := procMonitorFromWindow.Call(hwnd, monitorDefaultToNearest)
+	procGetMonitorInfoW.Call(m, uintptr(unsafe.Pointer(&mi)))
+	return mi.work
+}
+
+// windowScale is hwnd's pixels per DIP, as its display's scale sets it.
+func windowScale(hwnd uintptr) float32 {
+	if procGetDpiForWindow.Find() != nil {
+		return 1
+	}
+	dpi, _, _ := procGetDpiForWindow.Call(hwnd)
+	if dpi == 0 {
+		return 1
+	}
+	return float32(dpi) / 96
+}
+
+// cursorAt is where the mouse pointer is on the screen, in pixels.
+func cursorAt() [2]int32 {
+	var pt [2]int32
+	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	return pt
+}
+
+// placeAt moves hwnd to r, in pixels, leaving its order as it is.
+func placeAt(hwnd uintptr, r rect) {
+	const swpNoZOrder, swpNoActivate, swpNoOwnerZOrder = 0x4, 0x10, 0x200
+	procSetWindowPos.Call(hwnd, 0, uintptr(r.L), uintptr(r.T), uintptr(r.R-r.L), uintptr(r.B-r.T), swpNoZOrder|swpNoActivate|swpNoOwnerZOrder)
 }

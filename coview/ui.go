@@ -50,9 +50,11 @@ type coviewUI struct {
 	lastStage  [4]float32
 	ctlBar     ui.Element // the controls under the picture, whose tooltips reach up over it (tipLane)
 
-	ov      *overlayState // bullet comments and the pen (ui_overlay.go)
-	savedOv savedOverlay  // as last saved
-	hot     hotkeys       // the global ones, while we share
+	ov      *overlayState   // bullet comments and the pen (ui_overlay.go)
+	savedOv savedOverlay    // as last saved
+	hot     hotkeys         // the global ones, while we share
+	hotLost *ui.Signal[int] // bit 1<<id of each of them another program holds, so Windows would not give it to us
+	ovWin   *overlayWindow  // the overlay (ui_overlay.go); nil in tests
 
 	settingsUI
 	updateUI
@@ -106,6 +108,12 @@ func (u *coviewUI) view() {
 	u.shortcuts()
 	u.watchStage()
 	u.watchAvatars()
+	// the sharer's toolbar, a window of its own (ui_sharebar.go), once this view made what it shows
+	u.c.Post(func() {
+		if u.win != nil {
+			u.openSharebar()
+		}
+	})
 }
 
 // poll reads the state twice a second, and at once after each action.

@@ -23,9 +23,10 @@ var (
 
 // hotkeys are the global hotkeys CoView holds. It lives on the UI goroutine.
 type hotkeys struct {
-	fire func(id int) // when one is pressed, on a goroutine of its own
-	on   map[int]bool
-	set  func(k hotkey, on bool) // registers or drops k; nil until a first one is wanted
+	fire  func(id int)          // when one is pressed, on a goroutine of its own
+	taken func(id int, ok bool) // after each try to hold one: ok false when another program holds it; same goroutine
+	on    map[int]bool
+	set   func(k hotkey, on bool) // registers or drops k; nil until a first one is wanted
 }
 
 // want holds k, or lets go of it.
@@ -38,7 +39,7 @@ func (h *hotkeys) want(k hotkey, on bool) {
 	}
 	h.on[k.id] = on
 	if h.set == nil && on {
-		h.set = startHotkeys(h.fire)
+		h.set = startHotkeys(h.fire, h.taken)
 	}
 	if h.set != nil {
 		h.set(k, on)

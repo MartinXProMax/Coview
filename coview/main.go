@@ -48,7 +48,7 @@ func main() {
 			BackgroundColor: "light-dark(#f3f3f5, #0b0c0f)", Content: ui.View(u.view)})
 		u.win = w
 		// the bullet comments and the pen over the picture, see ui_overlay.go
-		ctrl.openOverlay(w, ov)
+		u.ovWin = ctrl.openOverlay(w, ov)
 		w.OnLeaveFullScreen(func() { u.c.Post(func() { u.setFull(false) }) }) // Esc or Windows left full screen
 		ctrl.setMainWindow(w.NativeHandle(), func(msg string) {
 			if w.IsFocused() {

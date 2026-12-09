@@ -30,7 +30,7 @@ func (u *coviewUI) initOverlay(p Prefs) {
 			mu.Unlock()
 			go u.ctrl.setPref(func(p *Prefs) {
 				mu.Lock()
-				p.Danmaku, p.Pen = latest.D, latest.P
+				p.Danmaku, p.Pen, p.ShareBar = latest.D, latest.P, latest.B
 				mu.Unlock()
 			})
 		}
@@ -41,15 +41,39 @@ func (u *coviewUI) initOverlay(p Prefs) {
 		}
 	})
 	// the keys that work over the shared window, held while they do something there
+	u.hotLost = ui.NewSignal(0)
 	u.hot.fire = func(id int) { u.c.Post(func() { u.hotkey(id) }) }
+	u.hot.taken = func(id int, ok bool) {
+		u.c.Post(func() {
+			if u.hot.on[id] { // still wanted: not an answer from before it was let go
+				u.hotLost.Update(func(bits int) int { return bits&^(1<<id) | lostBit(id, !ok) })
+			}
+		})
+	}
+	want := func(k hotkey, on bool) {
+		if !on {
+			u.hotLost.Update(func(bits int) int { return bits &^ (1 << k.id) })
+		}
+		u.hot.want(k, on)
+	}
 	ui.Watch(func() [3]bool {
 		return [3]bool{u.sharerDraws(), u.sharerBullets(), u.sharerDraws() && u.ov.penOn.Get()}
 	}, func(on, _ [3]bool) {
-		u.hot.want(hkPen, on[0])
-		u.hot.want(hkDanmaku, on[1])
-		u.hot.want(hkEsc, on[2])
+		want(hkPen, on[0])
+		want(hkDanmaku, on[1])
+		want(hkEsc, on[2])
 	})
 }
+
+func lostBit(id int, lost bool) int {
+	if lost {
+		return 1 << id
+	}
+	return 0
+}
+
+// hotkeyLost: another program holds k, so it does nothing in CoView.
+func (u *coviewUI) hotkeyLost(k hotkey) bool { return u.hotLost.Get()&(1<<k.id) != 0 }
 
 // canDraw: someone else's picture plays here, or we share, and the owner's CoView passes strokes on.
 func (u *coviewUI) canDraw() bool { return u.ph.Get().Playing && u.v.Get().CanInk || u.sharerDraws() }
@@ -107,11 +131,20 @@ func (u *coviewUI) overlayButtons(playing func() bool) {
 }
 
 // sharerButtons are the bullet comments' switch and the pen's for the sharer, under the share's
-// own buttons: both work over the shared window itself, on this screen.
+// own buttons: both work over the shared window itself, on this screen; and the sharer's toolbar's
+// switch (ui_sharebar.go).
 func (u *coviewUI) sharerButtons() {
-	dm, pen := u.ov.danmakuOn, u.ov.penOn
+	dm, pen, bar := u.ov.danmakuOn, u.ov.penOn, u.ov.barOn
 	flip := func(b bool) bool { return !b }
-	ui.Column().Hidden(func() bool { return !u.sharerDraws() && !u.sharerBullets() }).Style(s.Align(s.Center), s.Gap(10), s.Margin(14, 0, 0, 0),
+	keyTip := func(k hotkey) func() string {
+		return func() string {
+			if u.hotkeyLost(k) {
+				return k.name + " 被别的程序占用了"
+			}
+			return k.name
+		}
+	}
+	ui.Column().Hidden(func() bool { return !u.ph.Get().SharingNow }).Style(s.Align(s.Center), s.Gap(10), s.Margin(14, 0, 0, 0),
 		s.MaxWidth(460)).Children(func() {
 		ui.Row().Style(s.Wrap(true), s.Justify(s.Center), s.Gap(8)).Children(func() {
 			button(func() string {
@@ -119,23 +152,36 @@ func (u *coviewUI) sharerButtons() {
 					return "退出画笔"
 				}
 				return "在共享的窗口上画"
-			}, icPen, btn, s.When(pen.Get, iconOn)).Tooltip(hkPen.name).Hidden(func() bool { return !u.sharerDraws() }).
+			}, icPen, btn, s.When(pen.Get, iconOn)).Tooltip(keyTip(hkPen)).Hidden(func() bool { return !u.sharerDraws() }).
 				OnClick(func() { pen.Update(flip) })
 			button(func() string {
 				if dm.Get() {
 					return "关闭弹幕"
 				}
 				return "打开弹幕"
-			}, icDanmaku, btn).Tooltip(hkDanmaku.name).Hidden(func() bool { return !u.sharerBullets() }).
+			}, icDanmaku, btn).Tooltip(keyTip(hkDanmaku)).Hidden(func() bool { return !u.sharerBullets() }).
 				OnClick(func() { dm.Update(flip) })
+			button(func() string {
+				if bar.Get() {
+					return "隐藏共享工具栏"
+				}
+				return "显示共享工具栏"
+			}, icSliders, btn).Tooltip("共享的窗口顶上的工具栏：房间、设置和画笔").OnClick(func() { bar.Update(flip) })
 		})
 		ui.Text(func() string {
-			t := "大家的弹幕和画的会盖在你共享的窗口上，只在你的屏幕上显示，不会拍进画面。"
-			if u.sharerDraws() {
+			t := ""
+			if u.sharerDraws() || u.sharerBullets() {
+				t = "大家的弹幕和画的会盖在你共享的窗口上，只在你的屏幕上显示，不会拍进画面。"
+			}
+			if u.sharerDraws() && !u.hotkeyLost(hkPen) {
 				t += "按 " + hkPen.name + " 开始画，Esc 退出。"
+			}
+			if u.ov.barOn.Get() {
+				t += "共享的窗口顶上有工具栏，管理房间、调整设置和画笔都在那里。"
 			}
 			return t
 		}).Style(hint, s.LineHeight(1.5))
+		ui.Text(u.hotkeysLost).Hidden(func() bool { return u.hotkeysLost() == "" }).Style(hint, s.TextColor(cWarnText), s.LineHeight(1.5))
 	})
 }
 
@@ -172,6 +218,8 @@ func (u *coviewUI) overlaySettings() {
 	section(icPen, "画笔", nil, func() {
 		setRow("共享时显示在我的窗口上", "大家画的会出现在你共享的窗口上，你也能按 "+hkPen.name+" 在上面画", toggle(st.inkOnShare, "共享时在我的窗口上显示笔迹"))
 		rule()
+		setRow("共享工具栏", "共享时在你的窗口顶上显示工具栏：管理房间、调整设置和画笔，只有你看得到", toggle(st.barOn, "共享工具栏"))
+		rule()
 		ui.Column().Style(s.Gap(8), s.Padding(12, 0)).Children(func() {
 			ui.Text("颜色")
 			ui.Row().Label("画笔颜色").Style(s.Gap(6)).Children(func() {
@@ -192,6 +240,7 @@ func (u *coviewUI) overlaySettings() {
 		rule()
 		segRow("笔迹停留", st.penKeep, "5 秒", "15 秒", "一直保留")
 	})
-	ui.Text("看别人共享时，点画面下方的画笔按钮或按 P 开始画；自己共享时，按 "+hkPen.name+" 在共享的窗口上画。房间里的人都看得到。画面底部的工具条也能换颜色和形状，橡皮擦清除你画的；一直保留的笔迹在共享结束时也会清除。").
+	ui.Text("看别人共享时，点画面下方的画笔按钮或按 P 开始画；自己共享时，按 "+hkPen.name+" 或点共享工具栏上的画笔，在共享的窗口上画。房间里的人都看得到。工具条也能换颜色和形状，橡皮擦清除你画的；一直保留的笔迹在共享结束时也会清除。").
 		Style(hint, s.LineHeight(1.5), s.Margin(8, 2, 0, 2))
+	ui.Text(u.hotkeysLost).Hidden(func() bool { return u.hotkeysLost() == "" }).Style(hint, s.TextColor(cWarnText), s.LineHeight(1.5), s.Margin(6, 2, 0, 2))
 }
