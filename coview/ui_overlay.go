@@ -128,7 +128,7 @@ type overlayWindow struct {
 	// on the placer's goroutine
 	shown   bool
 	owner   uintptr     // the window it stays above: CoView's, or none while it follows a window of another program
-	follow  atomic.Bool // it covers a window of another program, which tells nobody when it moves
+	follow  bool        // it tracks a window of another program, which tells nobody when it moves
 	hidden  atomic.Bool // out of sight: bullet comments that come meanwhile are not kept for later
 	onShare atomic.Bool // it covers the window the user shares, not a picture
 	showOn  atomic.Bool // the settings show bullet comments or strokes over the window the user shares
@@ -178,15 +178,6 @@ func (c *Controller) openOverlay(main *mygo.Window, st *overlayState) *overlayWi
 	c.overlay = o
 	c.mu.Unlock()
 	c.kick()
-	// Moonlight's own window and the shared one move, come to the front and go behind others
-	// without a word to CoView, so while the overlay covers one the placer looks about 60 times a second
-	go func() {
-		for range time.Tick(16 * time.Millisecond) {
-			if o.follow.Load() {
-				c.kick()
-			}
-		}
-	}()
 	return o
 }
 
@@ -204,7 +195,7 @@ func (o *overlayWindow) coverViewer(viewer uintptr, embedded, inside bool) {
 	}
 	o.setMode(false)
 	alone := viewer != 0 && !embedded
-	o.follow.Store(alone)
+	o.follow = alone
 	var show bool
 	if alone {
 		show = windowVisible(viewer) && !windowMinimized(int64(viewer))
@@ -245,7 +236,7 @@ func (o *overlayWindow) coverShared(target uintptr) uintptr {
 	seen := target != 0 && o.showOn.Load() && windowVisible(target) && !windowMinimized(int64(target))
 	o.hidden.Store(!seen)
 	show := seen && (o.busy.Load() || time.Since(time.Unix(0, o.painted.Load())) < overlayLinger)
-	o.follow.Store(show)
+	o.follow = show
 	if show {
 		if o.owner != 0 {
 			setOwner(o.hwnd, 0)

@@ -251,17 +251,9 @@ func iconButton(ic *ui.SVG, name string, small bool) ui.Element {
 	return b
 }
 
-// liveDot is the red "sharing now" dot, with a ring that swells and fades every 2 s (the old
-// page's ping). Under Reduce Motion the ring stays hidden.
+// Keep the sharing indicator still so an idle room doesn't continuously redraw.
 func liveDot(size float32) ui.Element {
-	ping := func(from, to float32) *ui.Animated {
-		return ui.Keyframes([]ui.Keyframe{{Value: from}, {At: 1400 * time.Millisecond, Value: to, Ease: easeUI}},
-			ui.KeyframeOptions{Repeat: ui.RepeatForever, RepeatDelay: 600 * time.Millisecond})
-	}
-	return ui.Box().Style(dot, s.Width(size), s.Height(size), s.Radius(size/2), s.NoShrink(true)).Children(func() {
-		ui.Box().Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Width(size), s.Height(size), s.Radius(size/2), s.Background(cLive),
-			ui.LivePose(ui.AnimatedPose{Scale: ping(1, 2.6)}), ui.LiveOpacity(ping(.6, 0)))
-	})
+	return ui.Box().Style(dot, s.Width(size), s.Height(size), s.Radius(size/2), s.NoShrink(true))
 }
 
 // avatar is a member's picture (pic, if given and loaded), or else their initial on a steady

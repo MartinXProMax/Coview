@@ -10,6 +10,41 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func TestSharingIndicatorSettles(t *testing.T) {
+	tt := ui.NewTester(func() { liveDot(7) }, 64, 64)
+	tt.Advance(2 * time.Second)
+	frames := 0
+	for range 120 {
+		if tt.FrameRequested() {
+			frames++
+		}
+		tt.Frame()
+	}
+	if frames != 0 {
+		t.Fatalf("steady sharing indicator requested %d of 120 frames", frames)
+	}
+}
+
+func TestPlacementInterval(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		overlay *overlayWindow
+		bar     *sharebar
+		want    time.Duration
+	}{
+		{"startup", nil, nil, 0},
+		{"idle", &overlayWindow{}, &sharebar{}, 0},
+		{"hidden toolbar", nil, &sharebar{active: true}, 100 * time.Millisecond},
+		{"visible toolbar", nil, &sharebar{active: true, shown: true}, 16 * time.Millisecond},
+		{"overlay and hidden toolbar", &overlayWindow{follow: true}, &sharebar{active: true}, 16 * time.Millisecond},
+		{"viewer overlay", &overlayWindow{follow: true}, nil, 16 * time.Millisecond},
+	} {
+		if got := placementInterval(tc.overlay, tc.bar); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 // TestBarSpot: the sharer's toolbar goes centered right above the shared window when the display
 // has room for it there, else just inside the window's top edge, and stays on the display.
 func TestBarSpot(t *testing.T) {

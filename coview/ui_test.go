@@ -478,7 +478,7 @@ func TestScenes(t *testing.T) {
 	u.refresh()
 	if voice.Available() {
 		tt.Resize(1280, 1300) // the members too, under the sound
-		expect("sfx", "音效板", "叮", "咚", "掌声", "胜利", "错误", st.Members[2].Name+"：掌声", "大家都听得到。Ctrl+Alt+1~9 按前 9 个，在游戏里也能按。")
+		expect("sfx", "音效板", "Boom", "钢管", "Whoop", "喇叭", "Womp", "Ba dum tss", "掌声", "叮", "错误", st.Members[2].Name+"：掌声", "大家都听得到。Ctrl+Alt+1~9 按前 9 个，在游戏里也能按。")
 		if _, ok := tt.Find("屏蔽 " + st.Members[2].Name + " 的音效"); !ok {
 			t.Error("sfx: no way to mute a member's effects")
 		}

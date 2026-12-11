@@ -75,13 +75,9 @@ type sharebar struct {
 	top  atomic.Int32 // DIPs from the window's top to the bar's bottom
 	w, h atomic.Int32 // DIPs the window takes: what shows, and its clear margin
 
-	// read by the goroutine that kicks the placer
-	active  atomic.Bool // it follows a shared window: in sight, or waiting for the mouse
-	inSight atomic.Bool
-
 	// on the placer's goroutine
+	active       bool // following a shared window, including while waiting for the mouse
 	shown, freed bool
-	wasOn        bool
 	wanted       time.Time // when it was last wanted in sight
 	until        time.Time // it shows till then, having just come
 	called       time.Time // when the mouse was last at the edge or over it
@@ -101,16 +97,6 @@ func (u *coviewUI) openSharebar() {
 	b.hwnd = b.win.NativeHandle()
 	keepFromCapture(b.hwnd, true) // the main thread, the window's own
 	u.ctrl.setSharebar(b)
-	// The shared window moves without a word to CoView, and the mouse comes to its edge: while the
-	// bar is in sight the placer looks about 60 times a second, else 10 while it follows one
-	go func() {
-		for n := 0; ; n++ {
-			time.Sleep(16 * time.Millisecond)
-			if b.inSight.Load() || b.active.Load() && n%6 == 0 {
-				b.kick()
-			}
-		}
-	}()
 }
 
 // setSharebar hands the placer the sharer's toolbar.
@@ -129,12 +115,11 @@ func (b *sharebar) follow(target, above uintptr) {
 		return
 	}
 	on := target != 0 && b.on.Load() && windowVisible(target) && !windowMinimized(int64(target))
-	b.active.Store(on)
 	now := b.now()
-	if on && !b.wasOn {
+	if on && !b.active {
 		b.until = now.Add(barIntro)
 	}
-	b.wasOn = on
+	b.active = on
 	show := false
 	var frame rect
 	if on {
@@ -178,7 +163,6 @@ func (b *sharebar) follow(target, above uintptr) {
 			b.win.Hide()
 		}
 	}
-	b.inSight.Store(show)
 	if show {
 		stackOver(b.hwnd, above)
 	}
@@ -233,7 +217,7 @@ func (u *coviewUI) sharebarView(b *sharebar) {
 		ui.Column().Style(s.Width(s.Fill), s.Padding(barPad), s.Gap(6), s.Align(s.Center)).Children(func() {
 			ui.Row().Ref(&bar).Label("共享工具栏").Style(barCard).Children(func() {
 				ui.Row().Style(s.Gap(7), s.Padding(0, 8, 0, 6), s.NoShrink(true)).Children(func() {
-					ui.Box().Style(dot, s.Width(7), s.Height(7), s.Radius(3.5), s.NoShrink(true)) // still: a ping would draw 60 frames a second
+					liveDot(7)
 					ui.Text(func() string {
 						if n := len(viewersOf(u.v.Get())); n > 0 {
 							return "共享中 · " + itoa(n) + " 人在看"

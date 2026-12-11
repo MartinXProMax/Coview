@@ -109,6 +109,7 @@ type player struct {
 	dec  *Decoder
 	pcm  []int16
 	buf  []int16
+	out  []int16       // reusable output returned by fill
 	gain atomic.Uint32 // float32 bits
 	last atomic.Int64  // when it was last audible, Unix ms
 }
@@ -177,7 +178,7 @@ func newEngine(signal Signal, o Options) (*Engine, error) {
 }
 
 func newPlayer(ch int, j *jitter) (*player, error) {
-	p := &player{ch: ch, jit: j, buf: make([]int16, OpusFrame*ch)}
+	p := &player{ch: ch, jit: j, buf: make([]int16, OpusFrame*ch), out: make([]int16, OpusFrame*ch)}
 	p.gain.Store(math.Float32bits(1))
 	var err error
 	if ch == 2 {
@@ -552,9 +553,13 @@ func (p *player) fill(n int) []int16 {
 		}
 		p.pcm = append(p.pcm, s...)
 	}
-	out := append([]int16(nil), p.pcm[:n]...)
+	if cap(p.out) < n {
+		p.out = make([]int16, n)
+	}
+	p.out = p.out[:n]
+	copy(p.out, p.pcm[:n])
 	p.pcm = append(p.pcm[:0], p.pcm[n:]...)
-	return out
+	return p.out
 }
 
 func rms(s []int16) float64 {

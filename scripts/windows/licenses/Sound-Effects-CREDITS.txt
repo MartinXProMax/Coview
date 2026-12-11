@@ -1,0 +1,52 @@
+﻿CoView 音效板自带的音效
+
+音效板自带的 9 个音效都是 Freesound（https://freesound.org）上别人分享的录音。CoView 从每段录音里截取了一段，加了淡入淡出，把音量调得差不多大，转成单声道 Ogg Vorbis 放进程序里（源码在 coview/sfx 文件夹）。除此之外没有改动。
+
+下面列出每个文件用的是谁的哪段录音，以及它的许可：
+- CC0（Creative Commons 0，公有领域贡献）：作者放弃了全部权利，不要求署名。这里仍然注明出处。
+- CC BY 4.0（知识共享署名 4.0 国际）：按许可要求在这里署名。许可全文见 https://creativecommons.org/licenses/by/4.0/legalcode ，原作者不对这些录音作任何担保。
+
+Boom（sfx/boom.ogg）
+  录音：Movie Trailer Boom，作者 hykenfreak
+  https://freesound.org/s/207755/
+  许可：CC BY 4.0
+
+钢管（sfx/pipe.ogg）
+  录音：Steel, hollow pipe on concrete, Indoor, 8 impacts.wav，作者 Bibow（取其中一次落地）
+  https://freesound.org/s/426849/
+  许可：CC0
+
+Whoop（sfx/whoop.ogg）
+  录音：Siren.ogg，作者 egomassive
+  https://freesound.org/s/536773/
+  许可：CC0
+
+喇叭（sfx/airhorn.ogg）
+  录音：Free Dancehall Air Horn Sound Effect (EFX)，作者 neilyhype
+  https://freesound.org/s/557337/
+  许可：CC BY 4.0
+
+Womp（sfx/womp.ogg）
+  录音：wah wah sad trombone.wav，作者 kirbydx
+  https://freesound.org/s/175409/
+  许可：CC0
+
+Ba dum tss（sfx/rimshot.ogg）
+  录音：Rim shot，作者 jmayoff
+  https://freesound.org/s/256959/
+  许可：CC0
+
+掌声（sfx/applause.ogg）
+  录音：Applause 1.WAV，作者 Sandermotions
+  https://freesound.org/s/277022/
+  许可：CC0
+
+叮（sfx/ding.ogg）
+  录音：Bell.，作者 SamsterBirdies
+  https://freesound.org/s/486088/
+  许可：CC0
+
+错误（sfx/buzzer.ogg）
+  录音：G20-37-Buzzer Bursts.wav，作者 craigsmith（取其中一声）
+  https://freesound.org/s/438252/
+  许可：CC0

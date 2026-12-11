@@ -1,13 +1,18 @@
 package main
 
-// sfx_builtin.go: the effects board's own sounds, made here rather than shipped: nobody else's
-// recordings, so no license to follow. They come out the same on every CoView, so a member who
-// hears one played needs nothing from the room for it; one made differently anyway (another
-// version) comes from the room like any sound a member added.
+// sfx_builtin.go: the effects board's own sounds. They are recordings from Freesound
+// (https://freesound.org), each under CC0 or CC BY 4.0, cut short and made about as loud as
+// each other; sfx/ holds them, and scripts/windows/licenses/Sound-Effects-CREDITS.txt says whose
+// each one is and under what license (which goes in the installer's licenses folder). The famous
+// ones (the Vine boom, the metal pipe, the MLG air horn) are recordings nobody may pass on, so
+// these are other recordings of the same kind of sound. Every CoView has the same files, so a
+// member who hears one played needs nothing from the room for it; another version's comes from
+// the room like any sound a member added.
 
 import (
 	"bytes"
 	"crypto/sha256"
+	"embed"
 	"encoding/hex"
 	"math"
 	"sync"
@@ -17,44 +22,62 @@ import (
 
 const builtinRate = 48000
 
-// builtinSound is one of the board's own sounds: its name, and how it is made (mono, at builtinRate).
-type builtinSound struct {
-	name string
-	make func() []float32
+//go:embed sfx/*.ogg
+var builtinSfx embed.FS
+
+// builtinSounds are the board as it starts: each pad's name and its file in sfx/.
+var builtinSounds = []struct{ name, file string }{
+	{"Boom", "boom.ogg"},
+	{"钢管", "pipe.ogg"},
+	{"Whoop", "whoop.ogg"},
+	{"喇叭", "airhorn.ogg"},
+	{"Womp", "womp.ogg"},
+	{"Ba dum tss", "rimshot.ogg"},
+	{"掌声", "applause.ogg"},
+	{"叮", "ding.ogg"},
+	{"错误", "buzzer.ogg"},
 }
 
-var builtinSounds = []builtinSound{
-	{"叮", sfxDing},
-	{"咚", sfxBoom},
-	{"掌声", sfxApplause},
-	{"胜利", sfxFanfare},
-	{"失败", sfxSad},
-	{"提示", sfxChime},
-	{"嗖", sfxWhoosh},
-	{"错误", sfxBuzz},
-}
+// retiredSounds were the board's own in 0.4.0, made here: made still, so that a board saved with
+// them plays on, and a member of 0.4.0 playing one needs nothing from the room for it; no longer
+// on a new board.
+var retiredSounds = []func() []float32{sfxDing, sfxBoom, sfxApplause, sfxFanfare, sfxSad, sfxChime, sfxWhoosh, sfxBuzz}
 
 var (
 	builtinOnce  sync.Once
 	builtinPads  []Pad             // the board as it starts
-	builtinFiles map[string][]byte // their WAV files, by hash
+	builtinFiles map[string][]byte // their files, by hash; the retired sounds' too
 )
 
-// builtins makes the board's own sounds, once.
+// builtins reads the board's own sounds, and makes the retired ones, once.
 func builtins() ([]Pad, map[string][]byte) {
 	builtinOnce.Do(func() {
 		builtinFiles = map[string][]byte{}
 		for _, b := range builtinSounds {
-			s := b.make()
-			normalize(s, 0.7)
-			var w bytes.Buffer
-			audio.NewSound(builtinRate, 1, s).WriteWAV(&w)
-			h := sfxHash(w.Bytes())
-			builtinFiles[h] = w.Bytes()
+			data, err := builtinSfx.ReadFile("sfx/" + b.file)
+			if err != nil {
+				panic(err) // embedded: there is no build without it
+			}
+			h := sfxHash(data)
+			builtinFiles[h] = data
 			builtinPads = append(builtinPads, Pad{Name: b.name, Hash: h})
+		}
+		for _, gen := range retiredSounds {
+			makeBuiltin(gen)
 		}
 	})
 	return builtinPads, builtinFiles
+}
+
+// makeBuiltin makes a sound into a WAV file in builtinFiles, and names it.
+func makeBuiltin(gen func() []float32) (hash string) {
+	s := gen()
+	normalize(s, 0.7)
+	var w bytes.Buffer
+	audio.NewSound(builtinRate, 1, s).WriteWAV(&w)
+	h := sfxHash(w.Bytes())
+	builtinFiles[h] = w.Bytes()
+	return h
 }
 
 // sfxHash names a sound's file: its SHA-256, in hex.
@@ -100,6 +123,8 @@ func sine(s []float32, start, freq, amp, decay float64) {
 		s[i] += float32(amp * env * math.Sin(2*math.Pi*freq*t))
 	}
 }
+
+// The sounds 0.4.0 made, kept as they were (see retiredSounds).
 
 // sfxDing is a small bell: a few inharmonic partials, the high ones dying first.
 func sfxDing() []float32 {

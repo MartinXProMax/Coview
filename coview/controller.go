@@ -28,7 +28,7 @@ import (
 // sunshineHTTP is Sunshine's default GameStream HTTP port; the share is "ready" once it answers.
 const sunshineHTTP = "127.0.0.1:47989"
 
-// pollInterval is how often members poll the room (and their heartbeat), so how fast viewers notice a share.
+// pollInterval is the room heartbeat interval. A ready share can wake it early.
 const pollInterval = 500 * time.Millisecond
 
 // roomCloseWait is how long a closing room waits for every member to hear it closed (they poll
@@ -85,8 +85,8 @@ type VoiceView struct {
 	Note      string `json:"note"`      // a problem with it, "" if none
 }
 
-// Controller is the "CoView" service the page calls. It is a room member: it polls the room
-// once a second (which is also its heartbeat) and starts/stops Sunshine and Moonlight to match.
+// Controller is the "CoView" service the page calls. It follows the room state and
+// starts/stops Sunshine and Moonlight to match.
 type Controller struct {
 	mu       sync.Mutex
 	dataDir  string
@@ -187,9 +187,12 @@ func NewController(dataDir string, id Identity) *Controller {
 	c.place = make(chan struct{}, 1)
 	go c.placer()
 	go c.loadLibrary()
+	go builtins() // the effects board's own sounds take a moment to make: not while the window waits
 	go func() {
-		for range time.Tick(pollInterval) {
-			c.tick()
+		for {
+			if !c.tick() {
+				time.Sleep(pollInterval)
+			}
 		}
 	}()
 	return c
@@ -197,7 +200,6 @@ func NewController(dataDir string, id Identity) *Controller {
 
 func (c *Controller) State() View {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	v := View{InRoom: c.token != "", IsOwner: c.room != nil, Room: c.state, Status: c.status, Hostname: c.hostname,
 		Sharing: c.host.running(), Volume: c.volume, OnTop: c.onTop, Playback: c.playback,
 		Nick: c.prefs.Nick, JoinAddr: c.prefs.JoinAddr, Chat: c.chat[:len(c.chat):len(c.chat)]}
@@ -206,13 +208,8 @@ func (c *Controller) State() View {
 		v.CanInk = slices.Contains(c.state.Features, featureInk)
 	}
 	c.soundView(&v)
-	if c.state != nil && c.state.Share == nil {
-		v.LastWindow = lastWindow(listWindows(), c.prefs.ShareApp, c.prefs.ShareTitle)
-	}
-	if v.Sharing && windowMinimized(c.shareHWND) {
-		// Windows stops drawing minimized windows, so capture gets no new frames
-		v.ShareNote = "共享的窗口被最小化了，大家看到的是静止画面。把它还原就好，放在其他窗口后面也没关系。"
-	}
+	findLastWindow := c.state != nil && c.state.Share == nil
+	shareApp, shareTitle, shareHWND := c.prefs.ShareApp, c.prefs.ShareTitle, c.shareHWND
 	switch {
 	case c.viewer.running() && c.viewer.marked.Load():
 		v.Viewer, v.ViewerStats, v.ViewerFound = "watching", c.viewer.liveStats(), c.viewer.window.Load() != 0
@@ -228,6 +225,14 @@ func (c *Controller) State() View {
 		c.room.SetAddrs(v.LocalIPs) // what members inviting friends hand out
 	case c.state != nil && c.state.Invite != nil:
 		v.Passcode, v.LocalIPs = c.state.Invite.Passcode, c.state.Invite.Addrs
+	}
+	c.mu.Unlock()
+	if findLastWindow {
+		v.LastWindow = lastWindow(listWindows(), shareApp, shareTitle)
+	}
+	if v.Sharing && windowMinimized(shareHWND) {
+		// Windows stops drawing minimized windows, so capture gets no new frames
+		v.ShareNote = "共享的窗口被最小化了，大家看到的是静止画面。把它还原就好，放在其他窗口后面也没关系。"
 	}
 	return v
 }
@@ -636,8 +641,8 @@ func (c *Controller) StartShare(hwnd int64, title string) error {
 		return err
 	}
 	c.host, c.shareHWND, c.trusted, c.status = host, hwnd, certsOf(st.Members), ""
+	go c.announceWhenReady(host, c.roomURL, c.token, shareSeq(&st))
 	c.rememberShare(hwnd, title)
-	go c.announceWhenReady(host, c.roomURL, c.token)
 	return nil
 }
 
@@ -655,14 +660,24 @@ func (c *Controller) openFirewall() {
 
 // announceWhenReady tells the room the moment Sunshine accepts connections, instead of waiting
 // for the next poll, so viewers start connecting as early as possible.
-func (c *Controller) announceWhenReady(host *proc, url, token string) {
+func (c *Controller) announceWhenReady(host *proc, url, token string, seq int) {
+	const probeInterval = 50 * time.Millisecond
 	for host.running() {
-		if conn, err := net.DialTimeout("tcp", sunshineHTTP, 100*time.Millisecond); err == nil {
+		delay := probeInterval
+		if conn, err := net.DialTimeout("tcp", sunshineHTTP, probeInterval); err == nil {
 			conn.Close()
-			c.post(url, "/share", roomRequest{Token: token, Action: "ready"}, nil)
-			return
+			err = c.post(url, "/share", roomRequest{Token: token, Action: "ready", ShareSeq: seq}, nil)
+			var re *roomError
+			if err == nil || errors.As(err, &re) && (re.code == http.StatusConflict || re.code == http.StatusUnauthorized) {
+				return
+			}
+			delay = pollInterval
 		}
-		time.Sleep(100 * time.Millisecond)
+		select {
+		case <-host.done:
+			return
+		case <-time.After(delay):
+		}
 	}
 }
 
@@ -828,7 +843,16 @@ func (c *Controller) kick() {
 // off c.mu, as moving another process's window waits for that process.
 func (c *Controller) placer() {
 	var done string
-	for range c.place {
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	for {
+		select {
+		case _, ok := <-c.place:
+			if !ok {
+				return
+			}
+		case <-timer.C:
+		}
 		c.mu.Lock()
 		var hwnd uintptr
 		if c.viewer != nil {
@@ -845,14 +869,31 @@ func (c *Controller) placer() {
 		c.mu.Unlock()
 		if hwnd == 0 {
 			bar.follow(shared, overlay.coverShared(shared)) // the bar goes above the overlay
-			continue                                        // no window yet
+		} else {
+			if key := fmt.Sprint(hwnd, parent, stage, title, onTop); key != done {
+				placeViewer(hwnd, parent, stage, title, onTop)
+				done = key
+			}
+			overlay.coverViewer(hwnd, parent != 0, stage[2] > 0)
+			bar.follow(shared, shared)
 		}
-		if key := fmt.Sprint(hwnd, parent, stage, title, onTop); key != done {
-			placeViewer(hwnd, parent, stage, title, onTop)
-			done = key
+		if delay := placementInterval(overlay, bar); delay > 0 {
+			timer.Reset(delay)
+		} else {
+			timer.Stop()
 		}
-		overlay.coverViewer(hwnd, parent != 0, stage[2] > 0)
-		bar.follow(shared, shared)
+	}
+}
+
+// External windows can move without notifying CoView. A hidden bar only watches for the cursor.
+func placementInterval(overlay *overlayWindow, bar *sharebar) time.Duration {
+	switch {
+	case overlay != nil && overlay.follow || bar != nil && bar.shown:
+		return 16 * time.Millisecond
+	case bar != nil && bar.active:
+		return 100 * time.Millisecond
+	default:
+		return 0
 	}
 }
 
@@ -960,21 +1001,28 @@ func (c *Controller) ReopenViewer() {
 	c.mu.Unlock()
 }
 
-// tick polls the room and brings the local processes in line with it.
-func (c *Controller) tick() {
+// tick applies a heartbeat. When the room supports waiting for readiness, send the next
+// heartbeat immediately so the server can answer as soon as Sunshine is ready.
+func (c *Controller) tick() bool {
 	c.mu.Lock()
-	url, token, gen, watching, after := c.roomURL, c.token, c.gen, c.viewer.liveStats(), c.chatSeq()
-	c.mu.Unlock()
-	if token == "" {
-		return
+	if c.token == "" {
+		c.mu.Unlock()
+		return false
 	}
+	url, token, gen, watching, after := c.roomURL, c.token, c.gen, c.viewer.liveStats(), c.chatSeq()
+	in := roomRequest{Token: token, Stats: watching, Version: mygo.App.Version(), ChatAfter: &after}
+	if c.state != nil && slices.Contains(c.state.Features, featureWaitReady) {
+		seq := c.state.Share.readySeq()
+		in.WaitReady = &seq
+	}
+	c.mu.Unlock()
 	var st RoomState
-	err := c.post(url, "/state", roomRequest{Token: token, Stats: watching, Version: mygo.App.Version(), ChatAfter: &after}, &st)
+	err := c.post(url, "/state", in, &st)
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.gen != gen {
-		return
+		return false
 	}
 	var re *roomError
 	if errors.As(err, &re) && re.code == http.StatusUnauthorized {
@@ -982,7 +1030,7 @@ func (c *Controller) tick() {
 		if c.alert != nil {
 			go c.alert(re.msg)
 		}
-		return
+		return false
 	}
 	if err != nil {
 		switch gone := time.Since(c.lastOK); {
@@ -991,7 +1039,7 @@ func (c *Controller) tick() {
 		case gone > memberTimeout:
 			c.leave("和房间断开了：" + err.Error())
 		}
-		return
+		return false
 	}
 	msgs := news(c.state, &st)
 	fresh := c.addChat(st.Chat)
@@ -1017,14 +1065,12 @@ func (c *Controller) tick() {
 	c.startSfx()
 	c.applyGains()
 	c.syncSound()
-	if c.reconcile() {
-		go c.post(url, "/share", roomRequest{Token: token, Action: "ready"}, nil)
-	}
+	c.reconcile()
+	return slices.Contains(st.Features, featureWaitReady)
 }
 
-// reconcile starts/stops Sunshine and Moonlight to match c.state and reports whether our
-// freshly started host should be announced as ready. Call with c.mu held.
-func (c *Controller) reconcile() (announceReady bool) {
+// reconcile starts/stops Sunshine and Moonlight to match c.state. Call with c.mu held.
+func (c *Controller) reconcile() {
 	sh := c.state.Share
 	mine := sh != nil && sh.MemberID == c.state.You
 
@@ -1037,22 +1083,16 @@ func (c *Controller) reconcile() (announceReady bool) {
 			c.status = "共享端已退出，详情见数据目录 host\\sunshine.log"
 			c.host = nil
 			go c.post(c.roomURL, "/share", roomRequest{Token: c.token, Action: "stop"}, nil)
-			return false
+			return
 		}
 		if !windowExists(c.shareHWND) {
 			c.stopShare()
 			c.status = "共享的窗口已经关闭，共享已停止"
-			return false
+			return
 		}
 		if certs := certsOf(c.state.Members); certs != c.trusted {
 			if err := writeTrustedMembers(filepath.Join(c.dataDir, "host", "state.json"), c.id, c.state.Members, c.state.You); err == nil {
 				c.trusted = certs
-			}
-		}
-		if !sh.Ready {
-			if conn, err := net.DialTimeout("tcp", sunshineHTTP, 300*time.Millisecond); err == nil {
-				conn.Close()
-				return true
 			}
 		}
 	}
@@ -1064,7 +1104,7 @@ func (c *Controller) reconcile() (announceReady bool) {
 	}
 	if !watch {
 		c.viewerSeq = 0
-		return false
+		return
 	}
 	if sh.Seq != c.viewerSeq {
 		c.viewerSeq = sh.Seq // set even on failure, so a broken viewer is not relaunched every second
@@ -1072,7 +1112,6 @@ func (c *Controller) reconcile() (announceReady bool) {
 	}
 	c.viewerTitle = "CoView · 正在看 " + memberName(c.state, sh.MemberID) + " 的共享：" + sh.Title
 	c.kick()
-	return false
 }
 
 func memberName(st *RoomState, id string) string {

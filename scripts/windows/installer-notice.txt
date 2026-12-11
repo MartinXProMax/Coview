@@ -15,6 +15,9 @@ CoView.exe 用到的开源代码（许可全文在 go 文件夹里）
 - MyGo（MIT）、purego（Apache-2.0）、go-text/typesetting、golang.org/x/net、golang.org/x/text，以及 Go 语言本身（BSD 类许可）
 - 界面图标来自 Lucide（ISC；其中部分图标来自 Feather，MIT），许可全文见 Lucide-LICENSE.txt
 
+音效板自带的音效
+- 都是 Freesound（https://freesound.org）上的录音，许可是 CC0 或 CC BY 4.0。每个音效的作者、出处和许可见 Sound-Effects-CREDITS.txt
+
 共享端和观看端自带的第三方库
 - Qt 6（LGPL-3.0，https://www.qt.io）
 - FFmpeg（LGPL 或 GPL，https://ffmpeg.org）

@@ -55,6 +55,9 @@ const (
 // send music to an owner without it, whose SFU would pass it on as their voice.
 const featureMusic = "music"
 
+// featureWaitReady lets a viewer receive a ready share on its outstanding heartbeat.
+const featureWaitReady = "wait-ready"
+
 // maxMusicTitle is how long a song's title may be, in characters.
 const maxMusicTitle = 200
 
@@ -88,6 +91,13 @@ type Share struct {
 	MemberID string `json:"memberId"`
 	Title    string `json:"title"`
 	Ready    bool   `json:"ready"` // the sharer's host is up and accepting viewers
+}
+
+func (s *Share) readySeq() int {
+	if s != nil && s.Ready {
+		return s.Seq
+	}
+	return 0
 }
 
 // ChatMessage is one line of the room's chat: a member's message, or a note from the room
@@ -147,6 +157,7 @@ type Room struct {
 	addrs       []string // the owner's addresses, for the invite
 	members     []*Member
 	share       *Share
+	shareReady  chan struct{} // closed and replaced when a new share becomes ready
 	seq         int
 	banned      map[string]bool        // certs and tokens of kicked members (disjoint strings, so one set)
 	avatars     map[string][]byte      // the members' avatars, by hash
@@ -166,7 +177,7 @@ type Room struct {
 func NewRoom(name string, allowAll bool) *Room {
 	n, _ := rand.Int(rand.Reader, big.NewInt(1000000))
 	return &Room{name: name, passcode: fmt.Sprintf("%06d", n.Int64()), allowAll: allowAll, allowInvite: true, banned: map[string]bool{},
-		avatars: map[string][]byte{}, sent: map[string][]time.Time{}, told: map[string]bool{}, ink: newRoomInk(), sfx: newRoomSfx(), now: time.Now}
+		avatars: map[string][]byte{}, sent: map[string][]time.Time{}, told: map[string]bool{}, ink: newRoomInk(), sfx: newRoomSfx(), shareReady: make(chan struct{}), now: time.Now}
 }
 
 func (r *Room) Passcode() string { return r.passcode }
@@ -417,7 +428,7 @@ func (r *Room) byToken(token string) *Member {
 }
 
 func (r *Room) state(you *Member) RoomState {
-	s := RoomState{Name: r.name, AllowAll: r.allowAll, AllowInvite: r.allowInvite, You: you.ID, Features: []string{featureChat, featureDanmaku, featureInk, featureInkDelta}}
+	s := RoomState{Name: r.name, AllowAll: r.allowAll, AllowInvite: r.allowInvite, You: you.ID, Features: []string{featureChat, featureDanmaku, featureInk, featureInkDelta, featureWaitReady}}
 	if r.allowInvite || you.Owner {
 		s.Invite = &Invite{Passcode: r.passcode, Addrs: slices.Clone(r.addrs)}
 	}
@@ -450,6 +461,9 @@ type roomRequest struct {
 	Title    string `json:"title"`
 	Stats    string `json:"stats"`   // state: the caller's viewer stats, "" when not watching
 	Version  string `json:"version"` // state: the caller's CoView version
+
+	WaitReady *int `json:"waitReady,omitempty"` // state: last ready share seen, 0 for none
+	ShareSeq  int  `json:"shareSeq,omitempty"`  // ready: ignore an announcement for an ended share
 	// ChatAfter (state, chat) asks for the chat after this message, 0 for the newest chatBatch;
 	// unset, as from CoView 0.2.4 and before, the answer carries no chat.
 	ChatAfter *int   `json:"chatAfter,omitempty"`
@@ -542,13 +556,15 @@ func (r *Room) Handler() http.Handler {
 			r.share = &Share{Seq: r.seq, MemberID: m.ID, Title: in.Title}
 			r.ink.drop(func(*inkEntry) bool { return true }) // a new picture: nothing drawn on it yet
 		case "ready":
-			if r.share == nil || r.share.MemberID != m.ID {
+			if r.share == nil || r.share.MemberID != m.ID || in.ShareSeq != 0 && in.ShareSeq != r.share.Seq {
 				return nil, http.StatusConflict, "你没有在共享"
 			}
 			if !r.share.Ready {
 				r.note(m.Name + " 开始共享「" + r.share.Title + "」")
+				r.share.Ready = true
+				close(r.shareReady)
+				r.shareReady = make(chan struct{})
 			}
-			r.share.Ready = true
 		case "title": // the sharer switched windows; same share, so viewers stay connected
 			if r.share == nil || r.share.MemberID != m.ID {
 				return nil, http.StatusConflict, "你没有在共享"
@@ -729,8 +745,28 @@ func (r *Room) stateWithChat(m *Member, in roomRequest) RoomState {
 	return s
 }
 
-// withMember decodes the request, authenticates the token, refreshes the heartbeat
-// and runs f with r.mu held.
+// requestMember authenticates the request and refreshes its heartbeat. Call with r.mu held.
+func (r *Room) requestMember(w http.ResponseWriter, token string) *Member {
+	r.prune()
+	m := r.byToken(token)
+	if r.closed {
+		r.tell(m)
+		http.Error(w, closedMsg, http.StatusUnauthorized)
+		return nil
+	}
+	if m == nil {
+		msg := "你已不在房间里（掉线太久）"
+		if r.banned[token] {
+			msg = "你被房主移出了房间"
+		}
+		http.Error(w, msg, http.StatusUnauthorized)
+		return nil
+	}
+	m.seen = r.now()
+	return m
+}
+
+// withMember runs f for an authenticated member with r.mu held.
 func (r *Room) withMember(f func(m *Member, in roomRequest) (any, int, string)) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		var in roomRequest
@@ -740,22 +776,26 @@ func (r *Room) withMember(f func(m *Member, in roomRequest) (any, int, string)) 
 		}
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		r.prune()
-		m := r.byToken(in.Token)
-		if r.closed {
-			r.tell(m)
-			http.Error(w, closedMsg, http.StatusUnauthorized)
-			return
-		}
+		m := r.requestMember(w, in.Token)
 		if m == nil {
-			msg := "你已不在房间里（掉线太久）"
-			if r.banned[in.Token] {
-				msg = "你被房主移出了房间"
-			}
-			http.Error(w, msg, http.StatusUnauthorized)
 			return
 		}
-		m.seen = r.now()
+		if in.WaitReady != nil && req.URL.Path == "/state" && *in.WaitReady == r.share.readySeq() {
+			ready := r.shareReady
+			r.mu.Unlock()
+			select {
+			case <-ready:
+			case <-time.After(pollInterval):
+			case <-req.Context().Done():
+			}
+			r.mu.Lock()
+			if req.Context().Err() != nil {
+				return
+			}
+			if m = r.requestMember(w, in.Token); m == nil {
+				return
+			}
+		}
 		out, code, msg := f(m, in)
 		if code != 0 {
 			http.Error(w, msg, code)

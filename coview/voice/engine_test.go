@@ -9,6 +9,26 @@ import (
 	"time"
 )
 
+func TestPlayerFillReusesOutput(t *testing.T) {
+	pcm := make([]int16, 2*OpusFrame)
+	for i := range pcm {
+		pcm[i] = int16(i + 1)
+	}
+	p := &player{ch: 1, pcm: pcm, out: make([]int16, OpusFrame)}
+
+	first := p.fill(len(pcm))
+	if len(first) != len(pcm) || first[0] != pcm[0] || first[len(first)-1] != pcm[len(pcm)-1] {
+		t.Fatalf("fill returned %d samples, want %d matching the input", len(first), len(pcm))
+	}
+	firstPtr := &first[0]
+
+	p.pcm = append(p.pcm[:0], pcm...)
+	second := p.fill(len(pcm))
+	if &second[0] != firstPtr {
+		t.Fatal("fill allocated a new output buffer")
+	}
+}
+
 // TestEngines has one engine talk through an SFU while another listens: the listener hears it
 // on the talker's slot, loud, and stops hearing it once the talker mutes.
 func TestEngines(t *testing.T) {

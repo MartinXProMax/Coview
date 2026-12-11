@@ -15,6 +15,74 @@ import (
 	"time"
 )
 
+func TestStateWaitsForShareReady(t *testing.T) {
+	room := NewRoom("test", true)
+	srv := httptest.NewServer(room.Handler())
+	defer srv.Close()
+	c := &Controller{}
+	owner := room.AddOwner(Profile{Name: "A"}, "cert-a")
+	var member struct{ Token string }
+	if err := c.post(srv.URL, "/join", roomRequest{Passcode: room.Passcode(), Name: "B", Cert: "cert-b"}, &member); err != nil {
+		t.Fatal(err)
+	}
+	var start RoomState
+	if err := c.post(srv.URL, "/share", roomRequest{Token: owner, Action: "start"}, &start); err != nil {
+		t.Fatal(err)
+	}
+	wait := func() <-chan *Share {
+		ch := make(chan *Share, 1)
+		go func() {
+			var st RoomState
+			lastReady := 0
+			err := c.post(srv.URL, "/state", roomRequest{Token: member.Token, WaitReady: &lastReady}, &st)
+			if err != nil {
+				t.Error(err)
+			}
+			ch <- st.Share
+		}()
+		return ch
+	}
+	pending := wait()
+	select {
+	case <-pending:
+		t.Fatal("viewer's heartbeat returned before the host was ready")
+	case <-time.After(50 * time.Millisecond):
+	}
+	if err := c.post(srv.URL, "/share", roomRequest{Token: owner, Action: "ready", ShareSeq: start.Share.Seq + 1}, nil); err == nil {
+		t.Fatal("accepted readiness for a different share")
+	}
+	if err := c.post(srv.URL, "/share", roomRequest{Token: owner, Action: "ready", ShareSeq: start.Share.Seq}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, ch := range []<-chan *Share{pending, wait()} {
+		select {
+		case sh := <-ch:
+			if sh == nil || !sh.Ready || sh.Seq != start.Share.Seq {
+				t.Fatalf("unexpected share: %+v", sh)
+			}
+		case <-time.After(pollInterval / 2):
+			t.Fatal("viewer waited until its next heartbeat to open the share")
+		}
+	}
+}
+
+func TestHeartbeatWithOlderOwner(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var in roomRequest
+		if err := json.NewDecoder(req.Body).Decode(&in); err != nil || in.WaitReady != nil {
+			t.Errorf("unexpected heartbeat: waitReady=%v err=%v", in.WaitReady, err)
+		}
+		json.NewEncoder(w).Encode(RoomState{You: "viewer"})
+	}))
+	defer srv.Close()
+	c := &Controller{roomURL: srv.URL, token: "member"}
+	for range 2 {
+		if c.tick() || c.state == nil {
+			t.Fatal("an owner without wait-ready should be polled at the normal interval")
+		}
+	}
+}
+
 func TestRoomShareLockAndHeartbeat(t *testing.T) {
 	now := time.Now()
 	room := NewRoom("test", false)

@@ -81,6 +81,7 @@ func startHost(dataDir string, id Identity, nick string, hwnd int64, members []M
 		"cert = " + filepath.ToSlash(id.CertPath),
 		"pkey = " + filepath.ToSlash(id.KeyPath),
 		"capture = wgc",
+		"minimum_fps_target = 10", // repeat still frames sparingly; new frames wake the encoder immediately
 		"keyboard = disabled",
 		"mouse = disabled",
 		"controller = disabled",

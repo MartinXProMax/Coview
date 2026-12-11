@@ -10,20 +10,39 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/audio"
-
 	"coview/voice"
 )
 
-// TestBuiltinSfx: the board's own sounds come out the same each time, play, and are short.
+// TestBuiltinSfx: the board's own sounds play, are short and about as loud as each other, and
+// each is credited; and the ones retired still play.
 func TestBuiltinSfx(t *testing.T) {
 	pads, files := builtins()
-	if len(pads) != len(builtinSounds) || len(files) != len(pads) {
+	if len(pads) != len(builtinSounds) || len(files) != len(pads)+len(retiredSounds) {
 		t.Fatalf("%d pads, %d files", len(pads), len(files))
 	}
+	// the board as 0.4.0 made it, which a board saved then holds, and its members play
+	for _, h := range []string{
+		"db7a1e7be452c447fe46aa14642a7883dfdcbb0a49152d39bbf2639649a53089", // 叮
+		"371272469319ac90e386b73a1aac6887c471144ab6f87133737df2d0f9f8fdd2", // 咚
+		"e88a2e79e3a893210329a1a384b10c5dfe7d356969cc3f3d321d895f9caa7553", // 掌声
+		"0b63c77a9ae6f5fb7929f40d7cad0c908af7e3ac7fe721c06d24270e7d95d55d", // 胜利
+		"2b8c23078a9b913e06a80eb3a3303e9cc0b45a153b1fe1d354faa1d22018a3fd", // 失败
+		"1f60d5d5fb6fbefeb7d2b9fd0a4b646b3d4b69ddeeec2287b8280b00e8b198bb", // 提示
+		"b99a251411c6ee4ca74f7370c5db392a64703b8102fd216d0a0129d5625a60f4", // 嗖
+		"cb71f71fb9776c9216420b1c5864bd4c641164a691e89827722ed882fe32c521", // 错误
+	} {
+		if files[h] == nil {
+			t.Errorf("a retired sound %s… is gone", h[:8])
+		}
+	}
+	credits, err := os.ReadFile(filepath.Join("..", "scripts", "windows", "licenses", "Sound-Effects-CREDITS.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for i, p := range pads {
-		again := builtinSounds[i].make()
-		normalize(again, 0.7)
+		if !bytes.Contains(credits, []byte("sfx/"+builtinSounds[i].file)) {
+			t.Errorf("%s: %s is not in the credits", p.Name, builtinSounds[i].file)
+		}
 		if err := checkSfx(files[p.Hash]); err != nil {
 			t.Errorf("%s: %v", p.Name, err)
 			continue
@@ -35,13 +54,8 @@ func TestBuiltinSfx(t *testing.T) {
 		}
 		sec := float64(len(s)/2) / voice.Rate
 		pk := peak(s)
-		if sec < 0.3 || sec > 3 || pk < 0.6 || pk > 0.75 || math.IsNaN(float64(pk)) {
+		if sec < 0.3 || sec > 5 || pk < 0.5 || pk > 0.95 || math.IsNaN(float64(pk)) {
 			t.Errorf("%s: %.2f s long, peak %.2f", p.Name, sec, pk)
-		}
-		var w bytes.Buffer
-		audio.NewSound(builtinRate, 1, again).WriteWAV(&w)
-		if sfxHash(w.Bytes()) != p.Hash {
-			t.Errorf("%s: made again, it comes out different", p.Name)
 		}
 	}
 }

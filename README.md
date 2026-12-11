@@ -16,7 +16,7 @@
 | `coview/voice/` | 语音：房主的转发（`sfu.go`）、成员的连接（`conn.go`）、声卡、混音和处理（`engine.go`，要 cgo；各路音量和压低在 `levels.go`）；`cmd/voicetest` 是在真机上检查这条链路的小工具 |
 | `coview/sound.go`、`music.go`、`ui_sound.go` | 声音控制台：引擎的启停（只听、说话）、背景音乐的播放器和曲库、推子和音乐卡片；`audiosession_windows.go` 在有人说话时压低观看端的音量 |
 | `coview/appaudio.go`、`appaudio_windows.go` | 放音乐软件的声音：列出正在出声的程序（Windows 音频会话）、按进程录音（进程环回）、跟着窗口标题更新歌名 |
-| `coview/sfx.go`、`sfx_builtin.go` | 音效板：房间里的音效接口（按内容哈希上传一次、播放、长轮询）、控制器里的音效板和快捷键；`sfx_builtin.go` 用代码合成自带的 8 个音效 |
+| `coview/sfx.go`、`sfx_builtin.go` | 音效板：房间里的音效接口（按内容哈希上传一次、播放、长轮询）、控制器里的音效板和快捷键；`sfx_builtin.go` 读入自带的 9 个音效（`coview/sfx` 里的录音），并留着 0.4.0 合成的旧音效，旧的音效板还能放 |
 | `build.cmd`、`scripts/windows/` | 编译入口和它调用的脚本：装工具链、编译共享端、观看端和语音库、打绿色版和安装包；还有单机多开和压测脚本 |
 | `Sunshine/` | 共享端，[MartinXProMax/Sunshine](https://github.com/MartinXProMax/Sunshine) 的 `coview-m1` 分支 |
 | `moonlight-qt/` | 观看端，[MartinXProMax/moonlight-qt](https://github.com/MartinXProMax/moonlight-qt) 的 `coview-m1` 分支 |
@@ -75,4 +75,4 @@ gh release upload vx.y.z --repo MartinXProMax/Coview update-windows-amd64.json
 
 CoView 以 [GNU 通用公共许可证第 3 版（GPL-3.0）](LICENSE) 发布。
 
-共享端改自 [Sunshine](https://github.com/LizardByte/Sunshine)，观看端改自 [Moonlight](https://github.com/moonlight-stream/moonlight-qt)。这两个项目也都是 GPL-3.0，修改版放在 [MartinXProMax/Sunshine](https://github.com/MartinXProMax/Sunshine) 和 [MartinXProMax/moonlight-qt](https://github.com/MartinXProMax/moonlight-qt) 的 `coview-m1` 分支上，本仓库通过子模块引用它们。每个版本都有同名标签，用 `git clone --recursive --branch vX.Y.Z` 就能拿到这个版本的全部源码。语音用到的 Pion（MIT）、Opus（BSD-3）、webrtc-audio-processing（BSD-3）、abseil-cpp（Apache-2.0）和 miniaudio（公有领域或 MIT-0）都可以和 GPL-3.0 一起发布。安装包里的 `licenses` 文件夹附有第三方库的许可说明。
+共享端改自 [Sunshine](https://github.com/LizardByte/Sunshine)，观看端改自 [Moonlight](https://github.com/moonlight-stream/moonlight-qt)。这两个项目也都是 GPL-3.0，修改版放在 [MartinXProMax/Sunshine](https://github.com/MartinXProMax/Sunshine) 和 [MartinXProMax/moonlight-qt](https://github.com/MartinXProMax/moonlight-qt) 的 `coview-m1` 分支上，本仓库通过子模块引用它们。每个版本都有同名标签，用 `git clone --recursive --branch vX.Y.Z` 就能拿到这个版本的全部源码。语音用到的 Pion（MIT）、Opus（BSD-3）、webrtc-audio-processing（BSD-3）、abseil-cpp（Apache-2.0）和 miniaudio（公有领域或 MIT-0）都可以和 GPL-3.0 一起发布。安装包里的 `licenses` 文件夹附有第三方库的许可说明。音效板自带的音效是 [Freesound](https://freesound.org) 上以 CC0 或 CC BY 4.0 分享的录音，每个音效的作者、出处和许可见 [Sound-Effects-CREDITS.txt](scripts/windows/licenses/Sound-Effects-CREDITS.txt)，安装包的 `licenses` 文件夹里也有一份。
