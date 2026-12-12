@@ -123,9 +123,13 @@ func writeVolume(dataDir string, volume int) error {
 func captureFile(dataDir string) string { return filepath.Join(dataDir, "host", "capture_hwnd") }
 
 // writeCaptureTarget tells our Sunshine which window to capture; it rereads the file every 250 ms,
-// so rewriting it switches windows mid-share. A plain write is enough: Sunshine ignores an empty read.
+// so replace the file in one step: neither audio nor video should see a partial HWND.
 func writeCaptureTarget(dataDir string, hwnd int64) error {
-	return os.WriteFile(captureFile(dataDir), []byte(strconv.FormatInt(hwnd, 10)), 0o600)
+	path := captureFile(dataDir)
+	if err := os.WriteFile(path+".tmp", []byte(strconv.FormatInt(hwnd, 10)), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(path+".tmp", path)
 }
 
 // startViewer runs Moonlight in watch-only mode against the sharer at addr, trusting sharerCert
@@ -162,14 +166,15 @@ func startViewer(dataDir string, id Identity, addr, sharerCert string, pb Playba
 
 // proc is a started child process; done closes when it exits.
 type proc struct {
-	cmd     *exec.Cmd
-	done    chan struct{}
-	marked  atomic.Bool // the child logged its marker line (Moonlight: the stream is up)
-	marker  []byte
-	lastErr atomic.Value   // string: the child's last "COVIEW: error" line, why it gave up
-	stats   atomic.Value   // stats: the viewer's latest "COVIEW: stats" line
-	window  atomic.Uintptr // the viewer's stream window, once found
-	logFile *os.File
+	cmd      *exec.Cmd
+	done     chan struct{}
+	marked   atomic.Bool // the child logged its marker line (Moonlight: the stream is up)
+	audioOff atomic.Bool // Sunshine could not capture the window's audio
+	marker   []byte
+	lastErr  atomic.Value   // string: the child's last "COVIEW: error" line, why it gave up
+	stats    atomic.Value   // stats: the viewer's latest "COVIEW: stats" line
+	window   atomic.Uintptr // the viewer's stream window, once found
+	logFile  *os.File
 }
 
 var (
@@ -211,6 +216,9 @@ func (p *proc) liveStats() string {
 // Write tees the child's output to its log file and watches for the marker and error lines.
 // shortcut: a line split across two writes is missed; fine while the child logs whole lines.
 func (p *proc) Write(b []byte) (int, error) {
+	if i := bytes.LastIndex(b, []byte("COVIEW: window audio ")); i >= 0 {
+		p.audioOff.Store(bytes.HasPrefix(b[i:], []byte("COVIEW: window audio unavailable")))
+	}
 	if p.marker != nil && !p.marked.Load() && bytes.Contains(b, p.marker) {
 		p.marked.Store(true)
 	}

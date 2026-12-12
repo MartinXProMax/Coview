@@ -603,10 +603,7 @@ func (c *Controller) followSfx(ctx context.Context, url, token, you string) {
 		after = a.Seq
 		for _, p := range a.Plays {
 			c.mu.Lock()
-			skip := p.From == you || c.sfxMuted[p.From] || c.prefs.Sound.SfxOff
-			if !skip {
-				c.sfxLast, c.sfxLastAt = p, time.Now()
-			}
+			skip := p.From == you || c.token != token || c.sfxMuted[p.From] || c.prefs.Sound.SfxOff
 			c.mu.Unlock()
 			if skip {
 				continue
@@ -616,11 +613,16 @@ func (c *Controller) followSfx(ctx context.Context, url, token, you string) {
 				err := c.postWith(ctx, &c.inkClient, url, "/sfx", sfxRequest{Token: token, Action: "get", Hash: p.Hash}, &got)
 				return got.Data, err
 			})
-			if err != nil {
+			if err != nil || ctx.Err() != nil {
 				continue
 			}
-			if e, err := c.soundEngine(); err == nil && ctx.Err() == nil {
-				e.PlayEffect(s)
+			if e, err := c.soundEngine(); err == nil {
+				c.mu.Lock()
+				if ctx.Err() == nil && c.token == token && c.voice == e && !c.sfxMuted[p.From] && !c.prefs.Sound.SfxOff {
+					c.sfxLast, c.sfxLastAt = p, time.Now()
+					e.PlayEffect(s)
+				}
+				c.mu.Unlock()
 			}
 		}
 	}

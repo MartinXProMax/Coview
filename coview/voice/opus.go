@@ -7,6 +7,7 @@ package voice
 #include <opus.h>
 
 static int set_int(OpusEncoder *e, int request, int v) { return opus_encoder_ctl(e, request, v); }
+static void reset_encoder(OpusEncoder *e) { opus_encoder_ctl(e, OPUS_RESET_STATE); }
 */
 import "C"
 
@@ -60,6 +61,9 @@ func (e *Encoder) Encode(pcm []int16, buf []byte) ([]byte, error) {
 	}
 	return buf[:n], nil
 }
+
+// reset drops codec lookahead and in-band FEC from the previous talk burst.
+func (e *Encoder) reset() { C.reset_encoder(e.e) }
 
 func (e *Encoder) Close() {
 	if e.e != nil {

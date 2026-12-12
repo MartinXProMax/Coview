@@ -139,6 +139,10 @@ type Controller struct {
 
 	host         *proc
 	shareHWND    int64  // window our host captures
+	shareTitle   string // local capture target, authoritative until the room catches up
+	syncingTitle bool
+	titleFailed  bool
+	stopping     int    // share whose stop request is in flight
 	trusted      string // member certs last written to Sunshine's state file
 	viewer       *proc
 	viewerSeq    int // share the viewer was started for
@@ -207,6 +211,14 @@ func (c *Controller) State() View {
 		v.CanChat = slices.Contains(c.state.Features, featureChat)
 		v.CanInk = slices.Contains(c.state.Features, featureInk)
 	}
+	if v.Sharing && c.host.audioOff.Load() {
+		v.ShareNote = "无法采集这个程序的声音，当前只共享画面。"
+	}
+	if v.Sharing && c.titleFailed {
+		v.ShareNote += "本地已切换窗口，房间标题未同步，正在重试。"
+	} else if v.Sharing && c.syncingTitle {
+		v.ShareNote += "已切换窗口，正在同步房间标题。"
+	}
 	c.soundView(&v)
 	findLastWindow := c.state != nil && c.state.Share == nil
 	shareApp, shareTitle, shareHWND := c.prefs.ShareApp, c.prefs.ShareTitle, c.shareHWND
@@ -232,7 +244,7 @@ func (c *Controller) State() View {
 	}
 	if v.Sharing && windowMinimized(shareHWND) {
 		// Windows stops drawing minimized windows, so capture gets no new frames
-		v.ShareNote = "共享的窗口被最小化了，大家看到的是静止画面。把它还原就好，放在其他窗口后面也没关系。"
+		v.ShareNote += "共享的窗口被最小化了，大家看到的是静止画面。把它还原就好，放在其他窗口后面也没关系。"
 	}
 	return v
 }
@@ -483,11 +495,12 @@ func (c *Controller) joined(token, addr string) {
 // WaitClosed lets the members hear it.
 func (c *Controller) LeaveRoom() {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.token != "" && c.room == nil {
-		c.post(c.roomURL, "/leave", roomRequest{Token: c.token}, nil)
-	}
+	url, token, member := c.roomURL, c.token, c.room == nil
 	c.leave("")
+	c.mu.Unlock()
+	if token != "" && member {
+		c.post(url, "/leave", roomRequest{Token: token}, nil)
+	}
 }
 
 // WaitClosed waits until the members of the room we closed heard it, roomCloseWait at most.
@@ -505,6 +518,7 @@ func (c *Controller) leave(status string) {
 	c.host.kill()
 	c.viewer.kill()
 	c.host, c.viewer, c.viewerSeq, c.trusted = nil, nil, 0, ""
+	c.stopping = 0
 	if c.room != nil {
 		c.closeRoom()
 	}
@@ -515,6 +529,7 @@ func (c *Controller) leave(status string) {
 	// Closing waits for their goroutines, which may wait for c.mu
 	c.endMusic()
 	if e := c.voice; e != nil {
+		e.SetMuted(true)
 		go e.Close()
 	}
 	if sfu := c.sfu; sfu != nil {
@@ -578,21 +593,27 @@ func (c *Controller) addChat(msgs []ChatMessage) []ChatMessage {
 // SendChat says text in the room's chat.
 func (c *Controller) SendChat(text string) error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.token == "" {
+		c.mu.Unlock()
 		return errors.New("不在房间里")
 	}
+	url := c.roomURL
 	after := c.chatSeq()
 	var st RoomState
 	in := roomRequest{Token: c.token, Text: text, ChatAfter: &after, Danmaku: !c.prefs.Danmaku.Private}
-	if err := c.post(c.roomURL, "/chat", in, &st); err != nil {
+	c.mu.Unlock()
+	if err := c.post(url, "/chat", in, &st); err != nil {
 		var re *roomError
 		if errors.As(err, &re) && re.code == http.StatusNotFound {
 			return errors.New("房主的 CoView 版本较旧，还不能聊天")
 		}
 		return err
 	}
-	c.overlay.post(overlayNews{bullets: bulletsIn(c.addChat(st.Chat)), you: st.You})
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.token == in.Token {
+		c.overlay.post(overlayNews{bullets: bulletsIn(c.addChat(st.Chat)), you: st.You})
+	}
 	return nil
 }
 
@@ -637,9 +658,10 @@ func (c *Controller) StartShare(hwnd int64, title string) error {
 	c.state = &st
 	host, err := startHost(c.dataDir, c.id, c.nick, hwnd, st.Members, st.You)
 	if err != nil {
-		c.post(c.roomURL, "/share", roomRequest{Token: c.token, Action: "stop"}, &st)
+		go c.notifyStop(c.roomURL, c.stopShare())
 		return err
 	}
+	c.shareTitle, c.syncingTitle, c.titleFailed = title, false, false
 	c.host, c.shareHWND, c.trusted, c.status = host, hwnd, certsOf(st.Members), ""
 	go c.announceWhenReady(host, c.roomURL, c.token, shareSeq(&st))
 	c.rememberShare(hwnd, title)
@@ -726,44 +748,98 @@ func serverName(url string) string {
 
 // SwitchShare points our running share at another window; viewers stay connected.
 func (c *Controller) SwitchShare(hwnd int64, title string) error {
+	if !windowExists(hwnd) {
+		return errors.New("要共享的窗口已经关闭")
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.host.running() {
+	if !c.host.running() || c.state == nil || c.state.Share == nil || c.state.Share.MemberID != c.state.You {
 		return errors.New("你没有在共享")
 	}
 	if err := writeCaptureTarget(c.dataDir, hwnd); err != nil {
 		return err
 	}
-	c.shareHWND = hwnd
+	c.shareHWND, c.shareTitle, c.titleFailed = hwnd, title, false
 	c.rememberShare(hwnd, title)
-	var st RoomState
-	if err := c.post(c.roomURL, "/share", roomRequest{Token: c.token, Action: "title", Title: title}, &st); err != nil {
-		return err
-	}
+	c.gen++
+	st, sh := *c.state, *c.state.Share
+	sh.Title = title
+	st.Share = &sh
 	c.state = &st
+	c.kick()
+	c.syncShareTitle()
 	return nil
+}
+
+// syncShareTitle serializes title changes for this host. A failed update is retried by reconcile.
+// Call with c.mu held.
+func (c *Controller) syncShareTitle() {
+	if c.syncingTitle {
+		return
+	}
+	c.syncingTitle = true
+	host, url := c.host, c.roomURL
+	in := roomRequest{Token: c.token, Action: "title", Title: c.shareTitle, ShareSeq: c.state.Share.Seq}
+	go func() {
+		err := c.post(url, "/share", in, nil)
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.host != host || shareSeq(c.state) != in.ShareSeq {
+			return
+		}
+		c.syncingTitle = false
+		if c.shareTitle != in.Title {
+			c.syncShareTitle()
+		} else {
+			c.titleFailed = err != nil
+		}
+	}()
 }
 
 // StopShare ends our own share, or, for the owner, whoever is sharing.
 func (c *Controller) StopShare() error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.stopShare()
+	url, in := c.roomURL, c.stopShare()
+	c.mu.Unlock()
+	return c.notifyStop(url, in)
 }
 
-// stopShare is StopShare with c.mu held.
-func (c *Controller) stopShare() error {
-	if c.token == "" {
-		return nil
-	}
-	var st RoomState
-	err := c.post(c.roomURL, "/share", roomRequest{Token: c.token, Action: "stop"}, &st)
-	if err == nil {
-		c.state = &st
-	}
+// stopShare ends local capture under c.mu and snapshots the share to end on the owner.
+func (c *Controller) stopShare() roomRequest {
+	seq := shareSeq(c.state)
 	c.host.kill()
 	c.host = nil
+	if c.token == "" || seq == 0 || seq == c.stopping {
+		return roomRequest{}
+	}
+	c.stopping = seq
+	if c.state.Share.MemberID == c.state.You {
+		st := *c.state
+		st.Share = nil
+		c.state = &st
+	}
+	c.kick()
 	c.gen++
+	return roomRequest{Token: c.token, Action: "stop", ShareSeq: seq}
+}
+
+// notifyStop runs without c.mu. An old reply must not replace a later room snapshot.
+func (c *Controller) notifyStop(url string, in roomRequest) error {
+	if in.Token == "" {
+		return nil
+	}
+	err := c.post(url, "/share", in, nil)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.token == in.Token && c.stopping == in.ShareSeq {
+		c.stopping = 0
+		c.gen++
+		if err == nil && shareSeq(c.state) == in.ShareSeq {
+			st := *c.state
+			st.Share = nil
+			c.state = &st
+		}
+	}
 	return err
 }
 
@@ -964,32 +1040,30 @@ func (c *Controller) SetOnTop(on bool) {
 // SetPlayback saves the viewer's stream settings (the settings form, so not Embed).
 func (c *Controller) SetPlayback(p Playback) error {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	p.Embed = c.playback.Embed
-	c.mu.Unlock()
 	return c.savePlayback(p)
 }
 
 // SetEmbed plays the picture inside CoView's window, or in a window of its own.
 func (c *Controller) SetEmbed(on bool) error {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	p := c.playback
-	c.mu.Unlock()
 	p.Embed = on
 	return c.savePlayback(p)
 }
 
-// savePlayback saves p and applies it. An open viewer reopens if Moonlight needs other options;
+// savePlayback saves p and applies it with c.mu held. An open viewer reopens if Moonlight needs other options;
 // moving it in or out of CoView's window needs none, unless it uses its own full screen or mute.
 func (c *Controller) savePlayback(p Playback) error {
 	if err := writePlayback(c.dataDir, p); err != nil {
 		return err
 	}
-	c.mu.Lock()
 	if c.viewer.running() && !slices.Equal(p.args(), c.playback.args()) {
 		c.viewerSeq = 0
 	}
 	c.playback = p
-	c.mu.Unlock()
 	c.kick()
 	return nil
 }
@@ -1079,16 +1153,25 @@ func (c *Controller) reconcile() {
 		c.host = nil
 	}
 	if mine {
+		if c.stopping != 0 && sh.Seq == c.stopping {
+			c.state.Share = nil
+			return
+		}
 		if !c.host.running() {
 			c.status = "共享端已退出，详情见数据目录 host\\sunshine.log"
-			c.host = nil
-			go c.post(c.roomURL, "/share", roomRequest{Token: c.token, Action: "stop"}, nil)
+			go c.notifyStop(c.roomURL, c.stopShare())
 			return
 		}
 		if !windowExists(c.shareHWND) {
-			c.stopShare()
+			go c.notifyStop(c.roomURL, c.stopShare())
 			c.status = "共享的窗口已经关闭，共享已停止"
 			return
+		}
+		if sh.Title != c.shareTitle {
+			sh.Title = c.shareTitle
+			c.syncShareTitle()
+		} else {
+			c.titleFailed = false // the previous response may have been lost
 		}
 		if certs := certsOf(c.state.Members); certs != c.trusted {
 			if err := writeTrustedMembers(filepath.Join(c.dataDir, "host", "state.json"), c.id, c.state.Members, c.state.You); err == nil {
@@ -1127,7 +1210,7 @@ func memberName(st *RoomState, id string) string {
 // CoView is in the background: someone joined, someone started sharing.
 // shareSeq is the Seq of st's share, 0 for none.
 func shareSeq(st *RoomState) int {
-	if st.Share == nil {
+	if st == nil || st.Share == nil {
 		return 0
 	}
 	return st.Share.Seq

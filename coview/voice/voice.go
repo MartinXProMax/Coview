@@ -42,9 +42,10 @@ const (
 type NoiseLevel int
 
 const (
-	NoiseOff NoiseLevel = iota
+	NoiseDefault NoiseLevel = iota
 	NoiseLow
 	NoiseModerate
 	NoiseHigh
 	NoiseVeryHigh
+	NoiseOff NoiseLevel = -1
 )

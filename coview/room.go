@@ -463,7 +463,7 @@ type roomRequest struct {
 	Version  string `json:"version"` // state: the caller's CoView version
 
 	WaitReady *int `json:"waitReady,omitempty"` // state: last ready share seen, 0 for none
-	ShareSeq  int  `json:"shareSeq,omitempty"`  // ready: ignore an announcement for an ended share
+	ShareSeq  int  `json:"shareSeq,omitempty"`  // ready/title/stop: zero for older clients
 	// ChatAfter (state, chat) asks for the chat after this message, 0 for the newest chatBatch;
 	// unset, as from CoView 0.2.4 and before, the answer carries no chat.
 	ChatAfter *int   `json:"chatAfter,omitempty"`
@@ -544,6 +544,12 @@ func (r *Room) Handler() http.Handler {
 		return r.stateWithChat(m, in), 0, ""
 	}))
 	mux.HandleFunc("POST /share", r.withMember(func(m *Member, in roomRequest) (any, int, string) {
+		if in.ShareSeq != 0 && (r.share == nil || in.ShareSeq != r.share.Seq) {
+			if in.Action == "stop" {
+				return r.state(m), 0, "" // the requested share already ended
+			}
+			return nil, http.StatusConflict, "这次共享已结束"
+		}
 		switch in.Action {
 		case "start":
 			if r.share != nil {
@@ -556,7 +562,7 @@ func (r *Room) Handler() http.Handler {
 			r.share = &Share{Seq: r.seq, MemberID: m.ID, Title: in.Title}
 			r.ink.drop(func(*inkEntry) bool { return true }) // a new picture: nothing drawn on it yet
 		case "ready":
-			if r.share == nil || r.share.MemberID != m.ID || in.ShareSeq != 0 && in.ShareSeq != r.share.Seq {
+			if r.share == nil || r.share.MemberID != m.ID {
 				return nil, http.StatusConflict, "你没有在共享"
 			}
 			if !r.share.Ready {

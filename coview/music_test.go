@@ -78,6 +78,49 @@ func peak(s []float32) float32 {
 	return p
 }
 
+func TestMusicLibraryChangeAndEmptyTrack(t *testing.T) {
+	a, b := t.TempDir(), t.TempDir()
+	writeTone(t, filepath.Join(a, "empty.wav"), 48000, 2, 440, 0)
+	writeTone(t, filepath.Join(b, "new.wav"), 48000, 2, 880, 1)
+	writeTone(t, filepath.Join(b, "other.wav"), 48000, 2, 440, 1)
+	c := &Controller{dataDir: t.TempDir(), token: "me", state: &RoomState{Features: []string{featureMusic}}}
+	if err := c.SetMusicLibrary(a); err != nil {
+		t.Fatal(err)
+	}
+	p := newMusicPlayer(c.songs, 0, false, nil)
+	defer p.Close()
+	c.music = p
+	for end := time.Now().Add(time.Second); p.Status().Note == ""; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("empty WAV not rejected")
+		}
+	}
+	if n := p.Read(make([]float32, 960)); n != 0 || p.Status().Song != -1 {
+		t.Fatal("empty WAV published a song or samples")
+	}
+	if !voice.Available() {
+		return
+	}
+	if err := c.SetMusicLibrary(b); err != nil {
+		t.Fatal(err)
+	}
+	for i, freq := range []float64{880, 440} {
+		if err := c.PlaySong(i); err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]float32, 9600)
+		for n, end := 0, time.Now().Add(time.Second); n < len(buf); time.Sleep(time.Millisecond) {
+			n += 2 * p.Read(buf[n:])
+			if time.Now().After(end) {
+				t.Fatal("no samples after changing library")
+			}
+		}
+		if got := pitch(buf); math.Abs(got-freq) > 10 || c.State().Sound.Music.Song != i {
+			t.Fatalf("track %d: got %.1f Hz, want %.1f", i, got, freq)
+		}
+	}
+}
+
 // TestMusicPlayer plays a 44.1 kHz mono song and a 48 kHz stereo one, one after the other, at
 // their pitch, and moves between them.
 func TestMusicPlayer(t *testing.T) {
@@ -147,7 +190,7 @@ func TestMusicPlayer(t *testing.T) {
 	p.SetPaused(false)
 
 	// the one that is not music is skipped, with a note, and it goes around to the first again
-	p.Play(1, false)
+	p.Play(songs, 1, false)
 	play(1.3)
 	if st := p.Status(); st.Song != 0 || st.Note == "" {
 		t.Errorf("status %+v after the song that is not music", st)

@@ -25,7 +25,8 @@ type Options struct {
 	// Mic and Speaker name the devices (as Devices lists them); "" or one gone is Windows' default.
 	Mic, Speaker string
 	// Talk opens the microphone from the start; otherwise the engine only listens until SetTalk.
-	Talk bool
+	Talk  bool
+	Muted bool // start muted, before the first microphone callback
 	// Music takes the room's music, and sends ours (SetSource): an owner's CoView of 0.4.0 or later.
 	Music bool
 }
@@ -81,10 +82,11 @@ type Engine struct {
 	levels atomic.Pointer[Levels]
 	duck   atomic.Uint32 // float32 bits: what the music is at now, 1 while nobody talks
 
-	muted, talking atomic.Bool
-	talk           atomic.Bool // the microphone is on: the member is in the voice, not only listening
-	pushToTalk     atomic.Bool
-	speaking       atomic.Int64 // when this member's sound was last sent, Unix ms
+	micMu                      sync.Mutex // serializes microphone boundaries with enqueue and send
+	micEpoch                   uint64
+	muted, talking, pushToTalk bool
+	talk                       atomic.Bool  // the microphone is on: the member is in the voice, not only listening
+	speaking                   atomic.Int64 // when this member's sound was last sent, Unix ms
 
 	mu     sync.Mutex
 	conn   *Conn
@@ -138,7 +140,7 @@ func Start(signal Signal, o Options) (*Engine, error) {
 }
 
 func newEngine(signal Signal, o Options) (*Engine, error) {
-	if o.Noise == 0 {
+	if o.Noise == NoiseDefault {
 		o.Noise = NoiseHigh
 	}
 	apm, err := NewAPM(o.Noise, true)
@@ -154,7 +156,7 @@ func newEngine(signal Signal, o Options) (*Engine, error) {
 		micReady: make(chan struct{}, 1), stop: make(chan struct{}), slot: -1,
 		musicOut: newFQueue(2 * Rate), musicWake: make(chan struct{}, 1)}
 	e.talk.Store(o.Talk)
-	e.pushToTalk.Store(o.PushToTalk)
+	e.pushToTalk, e.muted = o.PushToTalk, o.Muted
 	l := DefaultLevels
 	e.levels.Store(&l)
 	e.duck.Store(math.Float32bits(1))
@@ -265,6 +267,11 @@ func (e *Engine) heard(slot int, p *rtp.Packet) {
 // feedMic and feedRef take what the microphone heard and what the speakers played, as 16-bit
 // mono samples (from the devices, or a test).
 func (e *Engine) feedMic(b []byte) {
+	e.micMu.Lock()
+	defer e.micMu.Unlock()
+	if !e.talk.Load() || e.muted || e.pushToTalk && !e.talking {
+		return
+	}
 	e.mic.pushBytes(b)
 	select {
 	case e.micReady <- struct{}{}:
@@ -283,6 +290,7 @@ func (e *Engine) process() {
 	buf, prev := make([]byte, 1500), make([]byte, 0, 1500)
 	var ts uint32
 	var left int // packets still to send after speech stopped
+	var epoch uint64
 	voiced := false
 	for {
 		select {
@@ -290,7 +298,18 @@ func (e *Engine) process() {
 			return
 		case <-e.micReady:
 		}
-		for e.mic.pop(frame) {
+		for {
+			e.micMu.Lock()
+			if !e.mic.pop(frame) {
+				e.micMu.Unlock()
+				break
+			}
+			if epoch != e.micEpoch {
+				epoch, left, voiced = e.micEpoch, 0, false
+				pcm, prev = pcm[:0], prev[:0]
+				e.enc.reset()
+			}
+			e.micMu.Unlock()
 			rendered := false
 			for e.ref.pop(ref) {
 				e.apm.Render(ref)
@@ -313,19 +332,21 @@ func (e *Engine) process() {
 			if err != nil {
 				continue
 			}
-			talk := voiced
-			if e.pushToTalk.Load() {
-				talk = e.talking.Load()
+			e.micMu.Lock()
+			if epoch != e.micEpoch {
+				e.micMu.Unlock()
+				continue
 			}
+			talk := voiced || e.pushToTalk // closed gates never enqueue microphone samples
 			voiced = false
-			if e.muted.Load() || !e.talk.Load() {
-				talk, left = false, 0
-			}
 			start := false
 			switch {
 			case talk:
 				start = left == 0
-				left = hangover
+				left = 1
+				if !e.pushToTalk {
+					left = hangover
+				}
 			case left > 0:
 				left--
 			}
@@ -337,6 +358,7 @@ func (e *Engine) process() {
 			} else {
 				prev = append(prev[:0], pkt...)
 			}
+			e.micMu.Unlock()
 		}
 	}
 }
@@ -570,24 +592,62 @@ func rms(s []int16) float64 {
 	return math.Sqrt(e / float64(max(1, len(s))))
 }
 
+// resetMic discards queued samples and invalidates any frame being processed. Hold micMu.
+func (e *Engine) resetMic() {
+	e.micEpoch++
+	e.mic.s = e.mic.s[:0]
+	e.speaking.Store(0)
+}
+
 // SetMuted stops (or resumes) sending the microphone.
-func (e *Engine) SetMuted(m bool) { e.muted.Store(m) }
+func (e *Engine) SetMuted(m bool) {
+	e.micMu.Lock()
+	defer e.micMu.Unlock()
+	if e.muted != m {
+		e.muted = m
+		e.resetMic()
+	}
+}
 
 // SetTalking is the push-to-talk key, with Options.PushToTalk.
-func (e *Engine) SetTalking(t bool) { e.talking.Store(t) }
+func (e *Engine) SetTalking(t bool) {
+	e.micMu.Lock()
+	defer e.micMu.Unlock()
+	if e.talking != t {
+		e.talking = t
+		if e.pushToTalk {
+			e.resetMic()
+		}
+	}
+}
 
 // SetPushToTalk switches between push-to-talk and speech detection.
-func (e *Engine) SetPushToTalk(on bool) { e.pushToTalk.Store(on) }
+func (e *Engine) SetPushToTalk(on bool) {
+	e.micMu.Lock()
+	defer e.micMu.Unlock()
+	if e.pushToTalk != on {
+		e.pushToTalk, e.talking = on, false
+		e.resetMic()
+	}
+}
 
 // SetTalk opens the microphone and sends it (on), or closes it and only listens. The room
 // decides whether anyone hears it (POST /voice "talk").
 func (e *Engine) SetTalk(on bool) error {
+	if !on {
+		e.micMu.Lock()
+		e.talk.Store(false)
+		e.resetMic()
+		e.micMu.Unlock()
+	}
 	if e.dev != nil {
 		if err := e.dev.setMic(e, on); err != nil {
 			return err
 		}
 	}
-	e.talk.Store(on)
+	if on {
+		e.talk.Store(true)
+	}
 	return nil
 }
 
@@ -649,6 +709,7 @@ func (e *Engine) Status() Status {
 
 // Close hangs up and lets go of the devices.
 func (e *Engine) Close() {
+	e.SetMuted(true)
 	e.mu.Lock()
 	if e.closed {
 		e.mu.Unlock()

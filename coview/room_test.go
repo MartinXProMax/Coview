@@ -146,6 +146,16 @@ func TestRoomShareLockAndHeartbeat(t *testing.T) {
 	if err := call("/state", roomRequest{Token: b}, nil); err == nil {
 		t.Fatal("dropped member still accepted")
 	}
+	if err := call("/share", roomRequest{Token: owner, Action: "title", ShareSeq: 1, Title: "old"}, nil); err == nil {
+		t.Fatal("renamed a later share")
+	}
+	if err := call("/share", roomRequest{Token: owner, Action: "ready", ShareSeq: 1}, nil); err == nil {
+		t.Fatal("announced a later share before it was ready")
+	}
+	var latest RoomState
+	if err := call("/share", roomRequest{Token: owner, Action: "stop", ShareSeq: 1}, &latest); err != nil || latest.Share == nil || latest.Share.Ready || latest.Share.Title != "movie" {
+		t.Fatalf("stale stop changed the current share: %v %+v", err, latest.Share)
+	}
 }
 
 func TestRoomKick(t *testing.T) {
@@ -618,6 +628,7 @@ func TestOwnerCloses(t *testing.T) {
 		return NewController(dir, id)
 	}
 	owner, member := newCtrl(), newCtrl()
+	owner.firewallOnce.Do(func() {}) // loopback only: tests must not ask for elevation or change firewall rules
 	if err := owner.CreateRoom("电影夜", true, "A", ""); err != nil {
 		t.Skip("room port busy:", err)
 	}

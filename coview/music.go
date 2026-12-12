@@ -199,10 +199,12 @@ func (p *musicPlayer) Skip(n int) {
 	p.startOver()
 }
 
-// Play moves to song index, and plays the rest from there, shuffled or in order.
-func (p *musicPlayer) Play(index int, shuffle bool) {
+// Play replaces the queue with the current library, starting at index.
+func (p *musicPlayer) Play(songs []Song, index int, shuffle bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.songs = songs
+	p.cur, p.seekTo = songMark{song: -1}, -1
 	p.setOrder(index, shuffle)
 	p.paused = false
 	p.startOver()
@@ -251,12 +253,16 @@ func (p *musicPlayer) run() {
 			p.mu.Unlock()
 			return
 		}
-		p.jump = false
+		if p.jump {
+			failed = 0
+			p.jump = false
+		}
 		song, seek := p.order[p.at], p.seekTo
+		track := p.songs[song]
 		p.seekTo = -1
 		p.mu.Unlock()
 
-		err := p.decode(song, seek)
+		err := p.decode(track.Path, song, seek)
 		p.mu.Lock()
 		switch {
 		case p.closed:
@@ -267,7 +273,7 @@ func (p *musicPlayer) run() {
 			continue
 		case err != nil:
 			failed++
-			p.note = fmt.Sprintf("「%s」放不了：%v", p.songs[song].Title, err)
+			p.note = fmt.Sprintf("「%s」放不了：%v", track.Title, err)
 		default:
 			failed = 0
 		}
@@ -304,8 +310,8 @@ func (p *musicPlayer) waitJump() bool {
 var errJumped = errors.New("jumped")
 
 // decode decodes song from seek seconds into the ring, as there is room, to its end.
-func (p *musicPlayer) decode(song int, seek float64) error {
-	f, err := os.Open(p.songs[song].Path)
+func (p *musicPlayer) decode(path string, song int, seek float64) error {
+	f, err := os.Open(path)
 	if err != nil {
 		return errors.New("文件打不开")
 	}
@@ -331,13 +337,7 @@ func (p *musicPlayer) decode(song int, seek float64) error {
 	if n := d.Len(); n > 0 {
 		frames = n * voice.Rate / int64(rate)
 	}
-	p.mu.Lock()
-	if p.jump || p.closed {
-		p.mu.Unlock()
-		return errJumped
-	}
-	p.marks = append(p.marks, songMark{at: p.written, song: song, offset: seek, frames: frames})
-	p.mu.Unlock()
+	mark := songMark{song: song, offset: seek, frames: frames}
 
 	rs := newResampler(rate)
 	in := make([]float32, 2048*ch)
@@ -347,22 +347,23 @@ func (p *musicPlayer) decode(song int, seek float64) error {
 		n, err := d.Read(in)
 		stereo = toStereo(stereo[:0], in[:n-n%ch], ch)
 		out = rs.push(out[:0], stereo)
-		if werr := p.write(out); werr != nil {
+		if werr := p.write(out, &mark); werr != nil {
 			return werr
 		}
 		switch {
-		case err == io.EOF:
-			return nil
-		case err != nil:
+		case err != nil && err != io.EOF:
 			return errors.New("文件坏了")
-		case n == 0:
-			return nil // a decoder that gives nothing and no error: done, rather than spin
+		case err == io.EOF || n == 0:
+			if mark.song >= 0 && seek == 0 {
+				return errors.New("没有音频采样")
+			}
+			return nil
 		}
 	}
 }
 
 // write puts music into the ring, waiting for room, unless the user moved on (errJumped).
-func (p *musicPlayer) write(s []float32) error {
+func (p *musicPlayer) write(s []float32, mark *songMark) error {
 	for len(s) > 0 {
 		p.mu.Lock()
 		if p.closed || p.jump {
@@ -377,6 +378,11 @@ func (p *musicPlayer) write(s []float32) error {
 			case <-time.After(50 * time.Millisecond):
 			}
 			continue
+		}
+		if mark.song >= 0 { // publish the start only alongside the first samples
+			mark.at = p.written
+			p.marks = append(p.marks, *mark)
+			mark.song = -1
 		}
 		k := min(room, len(s))
 		w := (p.r + p.n) % len(p.ring)

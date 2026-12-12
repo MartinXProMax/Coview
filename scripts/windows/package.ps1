@@ -21,7 +21,10 @@ foreach ($f in $need) {
 Write-Host '[1/4] Clean dist\CoView'
 if (Test-Path $Out) { Remove-Item -Recurse -Force $Out }
 New-Item -ItemType Directory -Force -Path "$Out\host\assets", "$Out\viewer" | Out-Null
-if (-not $NoZip) { Copy-Item "$Root\coview\CoView.exe" $Out }
+if (-not $NoZip) {
+    Copy-Item "$Root\coview\CoView.exe" $Out
+    Copy-Item -LiteralPath "$PSScriptRoot\licenses\Sound-Effects-CREDITS.txt" -Destination $Out
+}
 Copy-Item "$PSScriptRoot\package-readme.txt" "$Out\README.txt"
 
 # Sunshine links everything statically (it imports only Windows DLLs); stripping drops ~400 MB of debug info.

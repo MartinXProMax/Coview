@@ -6,6 +6,29 @@ import (
 	"testing"
 )
 
+func TestPlaybackAndEmbedAreSavedTogether(t *testing.T) {
+	c := &Controller{dataDir: t.TempDir(), playback: defaultPlayback}
+	for range 12 {
+		old := c.State().Playback
+		p := old
+		p.FPS = 90 - old.FPS // alternate between 30 and 60
+		start, done := make(chan struct{}), make(chan error, 2)
+		go func() { <-start; done <- c.SetPlayback(p) }()
+		go func() { <-start; done <- c.SetEmbed(!old.Embed) }()
+		close(start)
+		for range 2 {
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		}
+		p.Embed = !old.Embed
+		got, saved := c.State().Playback, readPlayback(c.dataDir)
+		if got != p || saved != p || !slices.Equal(got.args(), p.args()) {
+			t.Fatalf("want %+v, got %+v, saved %+v", p, got, saved)
+		}
+	}
+}
+
 func TestPlayback(t *testing.T) {
 	dir := t.TempDir()
 	if readPlayback(dir) != defaultPlayback {

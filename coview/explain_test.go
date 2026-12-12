@@ -15,7 +15,7 @@ func TestExplainDial(t *testing.T) {
 	ln.Close() // nothing listens there now
 	client := http.Client{Timeout: 200 * time.Millisecond}
 	_, refused := client.Get("http://" + addr)
-	_, unknown := client.Get("http://no-such-pc.invalid:47900")
+	unknown := &net.OpError{Op: "dial", Err: &net.DNSError{Name: "no-such-pc.invalid", IsNotFound: true}}
 	timeout := &net.OpError{Op: "dial", Err: timeoutErr{}}
 
 	for _, c := range []struct {

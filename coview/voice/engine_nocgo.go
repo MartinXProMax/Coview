@@ -8,10 +8,10 @@ import "errors"
 func Available() bool { return false }
 
 type Options struct {
-	Noise        NoiseLevel
-	PushToTalk   bool
-	Mic, Speaker string
-	Talk, Music  bool
+	Noise              NoiseLevel
+	PushToTalk         bool
+	Mic, Speaker       string
+	Talk, Music, Muted bool
 }
 
 // UseNullAudio does nothing: this build has no audio.

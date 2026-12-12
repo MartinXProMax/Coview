@@ -5,9 +5,95 @@ package voice
 import (
 	"encoding/binary"
 	"math"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/pion/rtp"
 )
+
+func TestNoiseOff(t *testing.T) {
+	e, err := newEngine(nil, Options{Noise: NoiseOff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	if e.opts.Noise != NoiseOff {
+		t.Errorf("requested off, actual noise=%d", e.opts.Noise)
+	}
+}
+
+func TestMicBoundaries(t *testing.T) {
+	s, err := NewSFU(47921, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var got atomic.Int32
+	listener, _, err := Dial(func(offer string) (string, int, error) { return s.Join("b", offer, true) }, false, func(_ int, _ *rtp.Packet) { got.Add(1) }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	select {
+	case <-listener.Connected():
+	case <-time.After(5 * time.Second):
+		t.Fatal("listener did not connect")
+	}
+	e, err := newEngine(func(offer string) (string, int, error) { return s.Join("a", offer, true) }, Options{Talk: true, PushToTalk: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.run()
+	defer e.Close()
+	for until := time.Now().Add(5 * time.Second); !e.Status().Connected; {
+		if time.Now().After(until) {
+			t.Fatal("sender did not connect")
+		}
+		time.Sleep(time.Millisecond * 10)
+	}
+	feed := func(n int) {
+		for range n {
+			e.feedMic(make([]byte, 2*OpusFrame))
+			time.Sleep(packetTime)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	e.SetTalking(true)
+	feed(8)
+	before := got.Load()
+	if before == 0 {
+		t.Fatal("no baseline")
+	}
+	e.SetTalking(false)
+	feed(4)
+	after := got.Load()
+	if after != before {
+		t.Errorf("after PTT release: received %d more 20ms packets, want 0", after-before)
+	}
+	e.SetTalking(true)
+	e.feedMic(make([]byte, 2*FrameSamples)) // half a packet must not survive mute
+	e.SetMuted(true)
+	e.SetTalking(true)
+	feed(3)
+	muted := got.Load()
+	if muted != after {
+		t.Fatal("sent during mute")
+	}
+	e.SetMuted(false)
+	e.feedMic(make([]byte, 2*FrameSamples))
+	time.Sleep(100 * time.Millisecond)
+	if got.Load() != muted {
+		t.Fatal("partial frame survived mute")
+	}
+	e.SetTalk(false)
+	feed(2)
+	e.SetTalk(true)
+	feed(1)
+	if delta := got.Load() - muted; delta != 1 {
+		t.Errorf("unmute + one new 20ms frame: received %d packets, want 1", delta)
+	}
+}
 
 func TestPlayerFillReusesOutput(t *testing.T) {
 	pcm := make([]int16, 2*OpusFrame)
@@ -234,6 +320,9 @@ func TestEngineEffects(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer e.free()
+	if e.opts.Noise != NoiseHigh {
+		t.Fatal("unset noise level must default to high")
+	}
 	fx := make([]float32, 2*Rate/10) // 100 ms of a full-scale square
 	for i := range fx {
 		fx[i] = float32(1 - 2*(i/2/24%2))

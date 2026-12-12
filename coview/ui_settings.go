@@ -525,7 +525,7 @@ func (u *coviewUI) pickerDialog() {
 				return "换一个窗口"
 			}
 			return "选择要共享的窗口"
-		}, "游戏请用窗口化或无边框模式；受版权保护的视频会是黑屏。", func() { u.picker.Set(false) })
+		}, "游戏请用窗口化或无边框模式；受版权保护的视频会是黑屏。无法采集程序声音时只共享画面。", func() { u.picker.Set(false) })
 		ui.ScrollView().Style(s.Grow(1), s.Shrink(1), s.MinHeight(0), s.Padding(10, 10, 0, 10)).Children(func() {
 			ui.Show(func() bool { return len(u.windows.Get()) == 0 }, func() {
 				ui.Column().Style(s.Align(s.Center), s.Gap(10), s.Padding(28, 24), s.TextAlign(s.Center)).Children(func() {

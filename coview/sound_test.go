@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
@@ -9,6 +10,48 @@ import (
 
 	"coview/voice"
 )
+
+func TestJoinWhileStartingListener(t *testing.T) {
+	if !voice.Available() {
+		t.Skip("no audio in this build")
+	}
+	voice.UseNullAudio()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/full/voice" {
+			http.Error(w, "语音人数已满", http.StatusConflict)
+			return
+		}
+		w.Write([]byte("{}"))
+	}))
+	defer srv.Close()
+	for _, scenario := range []string{"join", "leave", "full"} {
+		e, err := voice.Start(func(string) (string, int, error) { return "", 0, voice.ErrFull }, voice.Options{Music: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer e.Close()
+		c := &Controller{roomURL: srv.URL, token: "a", starting: true, state: &RoomState{Features: []string{featureVoice, featureMusic}}}
+		if scenario == "full" {
+			c.roomURL += "/full"
+		}
+		joined := make(chan error, 1)
+		go func() { joined <- c.JoinVoice() }()
+		for end := time.Now().Add(time.Second); !c.State().Voice.On; time.Sleep(time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal("join did not start")
+			}
+		}
+		if scenario == "leave" {
+			c.LeaveVoice()
+		}
+		c.mu.Lock()
+		c.voice, c.voiceMusic, c.starting = e, true, false
+		c.mu.Unlock()
+		if err := <-joined; (err != nil) != (scenario == "full") || e.Talking() != (scenario == "join") || c.State().Voice.On != e.Talking() {
+			t.Fatalf("scenario=%s, engine talk=%v, err=%v", scenario, e.Talking(), err)
+		}
+	}
+}
 
 func TestSoundLevels(t *testing.T) {
 	for _, c := range []struct{ saved, pct int }{{0, 100}, {-1, 0}, {50, 50}, {250, 200}} {

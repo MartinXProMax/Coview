@@ -28,7 +28,7 @@ func NewAPM(noise NoiseLevel, agc bool) (*APM, error) {
 	if agc {
 		a = 1
 	}
-	p := C.coview_apm_new(C.int(Rate), C.int(noise), C.int(a))
+	p := C.coview_apm_new(C.int(Rate), C.int(max(0, noise)), C.int(a))
 	if p == nil {
 		return nil, errors.New("voice: audio processing did not start")
 	}

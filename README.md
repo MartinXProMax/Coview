@@ -2,7 +2,7 @@
 
 和朋友一起看游戏或视频画面的 Windows 工具：房间里一个人共享一个窗口（画面和这个程序的声音），其他人只看、不能操作。只走局域网或 Tailscale，没有中心服务器。
 
-- 共享端改自 [Sunshine](https://github.com/LizardByte/Sunshine)：只捕获选中的窗口、只录它的声音、丢弃所有输入。
+- 共享端改自 [Sunshine](https://github.com/LizardByte/Sunshine)：只捕获选中的窗口，只录所属程序及其子进程的声音，丢弃所有输入。不支持进程音频采集或采集失败时只共享画面，不会改录整个设备。
 - 观看端改自 [Moonlight](https://github.com/moonlight-stream/moonlight-qt)：只看不操作，用证书互认，不用输 PIN。
 - 外壳 CoView.exe 用 Go 和 [MyGo](https://github.com/egoist/mygo)写成，界面用 MyGo 的原生 UI（Go 写、GPU 绘制，不用网页和 WebView2），负责房间、聊天、界面和启停上面两个程序。
 - 语音聊天在 CoView.exe 里（`coview/voice`）：[Pion WebRTC](https://github.com/pion/webrtc) 传输，房主的 CoView 把每个人的语音原样转给其他人；[Opus](https://opus-codec.org/) 编码；[WebRTC 音频处理模块](https://gitlab.freedesktop.org/pulseaudio/webrtc-audio-processing)做回声消除、降噪和自动音量，回声参考取扬声器回放，所以外放的画面声音也会被消掉；[miniaudio](https://miniaud.io/)（[malgo](https://github.com/gen2brain/malgo)）管麦克风和扬声器。

@@ -138,6 +138,9 @@ func (c *Controller) soundView(v *View) {
 		}
 		if st.Song >= 0 && st.Song < len(c.music.songs) {
 			m.Title = c.music.songs[st.Song].Title
+			if len(c.songs) == 0 || &c.songs[0] != &c.music.songs[0] {
+				m.Song = -1 // the current track still belongs to the previous library
+			}
 		}
 	}
 	if c.app != nil {
@@ -154,14 +157,14 @@ func (c *Controller) canMusic() bool {
 // listening. Opening the devices takes a moment, so it runs without c.mu.
 func (c *Controller) startEngine(talk bool) error {
 	c.mu.Lock()
+	url, token := c.roomURL, c.token
 	for c.starting { // someone else is starting it: wait for theirs
 		c.mu.Unlock()
 		time.Sleep(50 * time.Millisecond)
 		c.mu.Lock()
 	}
-	url, token := c.roomURL, c.token
 	switch {
-	case token == "":
+	case token == "" || c.token != token:
 		c.mu.Unlock()
 		return errors.New("不在房间里")
 	case c.voice != nil:
@@ -169,6 +172,7 @@ func (c *Controller) startEngine(talk bool) error {
 		return nil
 	}
 	music := c.canMusic()
+	talk = talk && c.talk
 	c.starting = true
 	vp := c.prefs.Voice
 	c.mu.Unlock()
@@ -182,17 +186,21 @@ func (c *Controller) startEngine(talk bool) error {
 		return a.Answer, a.Slot, err
 	}
 	e, err := voice.Start(signal, voice.Options{Noise: vp.noise(), PushToTalk: vp.PushToTalk, Mic: vp.Mic, Speaker: vp.Speaker,
-		Talk: talk, Music: music})
+		Talk: talk, Music: music, Muted: true})
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.starting = false
 	if err != nil {
 		return err
 	}
-	if c.token != token { // left the room meanwhile
+	if c.token != token || !music && !c.talk { // left the room or hung up meanwhile
 		go e.Close()
 		return nil
 	}
+	if e.Talking() && !c.talk {
+		e.SetTalk(false)
+	}
+	e.SetPushToTalk(c.prefs.Voice.PushToTalk)
 	e.SetMuted(c.muted)
 	e.SetLevels(c.prefs.Sound.levels())
 	if c.music != nil {
@@ -235,28 +243,43 @@ func (c *Controller) JoinVoice() error {
 		return errors.New("房主的 CoView 还没有语音，请 TA 更新到最新版")
 	}
 	c.talk, c.voiceErr, c.talkSent = true, "", time.Now()
-	e, url, token, muted := c.voice, c.roomURL, c.token, c.muted
-	c.mu.Unlock()
-	fail := func(err error) error {
+	url, token, joined := c.roomURL, c.token, c.talkSent
+	if c.voice == nil {
+		c.mu.Unlock()
+		err := c.startEngine(true)
 		c.mu.Lock()
+		if c.token != token || c.talkSent != joined || !c.talk {
+			c.mu.Unlock()
+			return nil
+		}
+		if err != nil || c.voice == nil {
+			c.talk = false
+			c.mu.Unlock()
+			return err
+		}
+		if c.voice.Talking() {
+			c.mu.Unlock()
+			return nil // the new connection already asked for a slot
+		}
+	}
+	// A listener may have finished opening while JoinVoice waited for startEngine.
+	e, muted := c.voice, c.muted
+	if err := e.SetTalk(true); err != nil {
 		c.talk = false
 		c.mu.Unlock()
 		return err
 	}
-	if e == nil {
-		if err := c.startEngine(true); err != nil {
-			return fail(err)
-		}
-		return nil
-	}
-	if err := e.SetTalk(true); err != nil {
-		return fail(err)
-	}
+	c.mu.Unlock()
 	err := c.post(url, "/voice", roomRequest{Token: token, Action: "talk", Muted: muted}, nil)
 	var re *roomError
 	if errors.As(err, &re) && re.code == http.StatusConflict && strings.Contains(re.msg, "已满") {
-		e.SetTalk(false)
-		return fail(err)
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.voice == e && c.talkSent == joined {
+			c.talk = false
+			e.SetTalk(false)
+			return err
+		}
 	}
 	// anything else (not connected yet, a lost answer): syncSound tells the room again
 	return nil
@@ -270,13 +293,14 @@ func (c *Controller) LeaveVoice() {
 	c.talk, c.talkSent = false, time.Now()
 	if !keep {
 		c.voice = nil
+	} else if e != nil {
+		e.SetTalk(false)
 	}
 	c.mu.Unlock()
 	if e == nil {
 		return
 	}
 	if keep {
-		e.SetTalk(false)
 		if token != "" {
 			c.post(url, "/voice", roomRequest{Token: token, Action: "listen"}, nil)
 		}
@@ -327,13 +351,17 @@ func (c *Controller) syncSound() {
 func (c *Controller) watchTalkKey(e *voice.Engine) {
 	t := time.NewTicker(15 * time.Millisecond)
 	defer t.Stop()
+	var vp VoicePrefs
 	for range t.C {
-		c.mu.Lock()
-		current, vp := c.voice == e, c.prefs.Voice
-		c.mu.Unlock()
-		if !current {
-			return
+		if c.mu.TryLock() {
+			current := c.voice == e
+			vp = c.prefs.Voice
+			c.mu.Unlock()
+			if !current {
+				return
+			}
 		}
+		// Even a slow room request must not delay a key release.
 		e.SetTalking(vp.PushToTalk && keyDown(vp.talkKey()))
 	}
 }
@@ -403,12 +431,12 @@ func (c *Controller) SetMuted(muted bool) {
 	c.mu.Lock()
 	c.muted = muted
 	e, url, token, talk := c.voice, c.roomURL, c.token, c.talk
-	c.mu.Unlock()
 	if e != nil {
 		e.SetMuted(muted)
-		if talk {
-			c.post(url, "/voice", roomRequest{Token: token, Action: "mute", Muted: muted}, nil)
-		}
+	}
+	c.mu.Unlock()
+	if e != nil && talk {
+		c.post(url, "/voice", roomRequest{Token: token, Action: "mute", Muted: muted}, nil)
 	}
 }
 
@@ -547,7 +575,7 @@ func (c *Controller) PlaySong(index int) error {
 		return errors.New("没有这首歌")
 	}
 	if p := c.music; p != nil { // ours already plays: move to it
-		p.Play(index, c.prefs.Sound.Shuffle)
+		p.Play(c.songs, index, c.prefs.Sound.Shuffle)
 		c.mu.Unlock()
 		return nil
 	}

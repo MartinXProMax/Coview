@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +14,54 @@ import (
 
 	"coview/voice"
 )
+
+func TestSfxMuteDuringDownload(t *testing.T) {
+	if !voice.Available() {
+		t.Skip("no audio in this build")
+	}
+	voice.UseNullAudio()
+	e, err := voice.Start(func(string) (string, int, error) { return "", 0, voice.ErrFull }, voice.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	file := filepath.Join(t.TempDir(), "tone.wav")
+	writeTone(t, file, 24000, 1, 440, 1)
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, global := range []bool{true, false} {
+		c := &Controller{dataDir: t.TempDir(), token: "b", voice: e}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		fetched := false
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var in sfxRequest
+			json.NewDecoder(r.Body).Decode(&in)
+			var a sfxAnswer
+			switch {
+			case in.Action == "get":
+				if global {
+					c.SetSfxPrefs(false, true)
+				} else {
+					c.SetSfxMuted("a", true)
+				}
+				fetched, a.Data = true, data
+			case in.After == 0:
+				a.Seq, a.Plays = 1, []SfxPlay{{From: "a", Hash: sfxHash(data)}}
+			case in.After == 1:
+				cancel()
+			}
+			json.NewEncoder(w).Encode(a)
+		}))
+		c.followSfx(ctx, srv.URL, "b", "b")
+		srv.Close()
+		cancel()
+		if !fetched || e.Status().Effects != 0 || !c.sfxLastAt.IsZero() {
+			t.Fatalf("global=%v fetched=%v effects=%d", global, fetched, e.Status().Effects)
+		}
+	}
+}
 
 // TestBuiltinSfx: the board's own sounds play, are short and about as loud as each other, and
 // each is credited; and the ones retired still play.
