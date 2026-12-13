@@ -25,7 +25,11 @@ type Playback struct {
 	MuteOnBlur  bool   `json:"muteOnBlur"` // mute while the viewer window is not in front
 	KeepAwake   bool   `json:"keepAwake"`  // keep the display on while watching
 	Embed       bool   `json:"embed"`      // play inside CoView's window rather than in a window of its own
+	BufferMs    int    `json:"bufferMs"`   // hold picture and sound back this long (0-5000) to ride out network jitter
 }
+
+// maxBufferMs is the longest playout buffer Moonlight takes (COVIEW_BUFFER_MS).
+const maxBufferMs = 5000
 
 // defaultPlayback matches Moonlight's own defaults, except that the picture plays inside CoView.
 var defaultPlayback = Playback{Resolution: "1080", FPS: 60, DisplayMode: "windowed", Codec: "auto",
@@ -35,6 +39,7 @@ func (p Playback) valid() bool {
 	return slices.Contains([]string{"720", "1080", "1440", "4K"}, p.Resolution) &&
 		slices.Contains([]int{30, 60, 120}, p.FPS) &&
 		p.BitrateMbps >= 0 && p.BitrateMbps <= 150 &&
+		p.BufferMs >= 0 && p.BufferMs <= maxBufferMs &&
 		slices.Contains([]string{"windowed", "borderless", "fullscreen"}, p.DisplayMode) &&
 		slices.Contains([]string{"auto", "H.264", "HEVC", "AV1"}, p.Codec) &&
 		slices.Contains([]string{"auto", "hardware", "software"}, p.Decoder)
@@ -61,6 +66,14 @@ func (p Playback) args() []string {
 		a = append(a, "--bitrate", strconv.Itoa(p.BitrateMbps*1000))
 	}
 	return a
+}
+
+// env is what Moonlight takes in its environment for p rather than on its command line.
+func (p Playback) env() []string {
+	if p.BufferMs > 0 {
+		return []string{"COVIEW_BUFFER_MS=" + strconv.Itoa(p.BufferMs)}
+	}
+	return nil
 }
 
 func playbackFile(dataDir string) string { return filepath.Join(dataDir, "playback.json") }

@@ -1054,13 +1054,14 @@ func (c *Controller) SetEmbed(on bool) error {
 	return c.savePlayback(p)
 }
 
-// savePlayback saves p and applies it with c.mu held. An open viewer reopens if Moonlight needs other options;
+// savePlayback saves p and applies it with c.mu held. An open viewer reopens if Moonlight needs other options
+// (on its command line or in its environment);
 // moving it in or out of CoView's window needs none, unless it uses its own full screen or mute.
 func (c *Controller) savePlayback(p Playback) error {
 	if err := writePlayback(c.dataDir, p); err != nil {
 		return err
 	}
-	if c.viewer.running() && !slices.Equal(p.args(), c.playback.args()) {
+	if c.viewer.running() && (!slices.Equal(p.args(), c.playback.args()) || !slices.Equal(p.env(), c.playback.env())) {
 		c.viewerSeq = 0
 	}
 	c.playback = p
