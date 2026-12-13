@@ -55,6 +55,22 @@ func TestPlayback(t *testing.T) {
 		t.Fatalf("embedded args %q", a)
 	}
 
+	if defaultPlayback.BufferMs != 0 || defaultPlayback.env() != nil {
+		t.Fatal("the playout buffer should be off by default")
+	}
+	p.BufferMs = 5000
+	if err := writePlayback(dir, p); err != nil || readPlayback(dir) != p {
+		t.Fatalf("buffer round trip: %v %+v", err, readPlayback(dir))
+	}
+	if e := p.env(); !slices.Equal(e, []string{"COVIEW_BUFFER_MS=5000"}) {
+		t.Fatalf("buffer env %q", e)
+	}
+	over := p
+	over.BufferMs = 5001
+	if writePlayback(dir, over) == nil {
+		t.Fatal("a buffer over 5 s accepted")
+	}
+
 	// Values from the page become Moonlight arguments, so anything off the list is refused
 	bad := p
 	bad.Codec = "--pin"

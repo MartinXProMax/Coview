@@ -19,6 +19,7 @@ var (
 	optBitrate    = []opt{{"自动", "0"}, {"5 Mbps", "5"}, {"10 Mbps", "10"}, {"20 Mbps", "20"}, {"40 Mbps", "40"}, {"80 Mbps", "80"}}
 	optCodec      = []opt{{"自动", "auto"}, {"H.264", "H.264"}, {"HEVC", "HEVC"}, {"AV1", "AV1"}}
 	optDecoder    = []opt{{"自动", "auto"}, {"硬件解码", "hardware"}, {"软件解码", "software"}}
+	optBuffer     = []opt{{"关闭", "0"}, {"0.2 秒", "200"}, {"0.5 秒", "500"}, {"1 秒", "1000"}, {"2 秒", "2000"}, {"3 秒", "3000"}, {"5 秒", "5000"}}
 	optDisplay    = []opt{{"窗口", "windowed"}, {"无边框全屏", "borderless"}, {"独占全屏", "fullscreen"}}
 	themeSources  = []mygo.ThemeSource{mygo.ThemeSystem, mygo.ThemeLight, mygo.ThemeDark}
 )
@@ -61,6 +62,7 @@ var presets = []struct{ name, sub, res, fps string }{
 type settingsUI struct {
 	theme                                        *ui.Signal[int] // 跟随系统, 浅色, 深色
 	res, fps, bitrate, codec, decoder, display   *ui.Signal[string]
+	buffer                                       *ui.Signal[string]
 	vsync, framePacing, overlay, muteBlur, awake *ui.Signal[bool]
 	loaded                                       Playback // as saved: no need to save it again
 	voiceSettings
@@ -78,6 +80,7 @@ func (u *coviewUI) initSettings(p Prefs) {
 	u.page, u.partPin = ui.NewSignal("general"), ui.NewSignal("")
 	u.res, u.fps, u.bitrate = ui.NewSignal(""), ui.NewSignal(""), ui.NewSignal("")
 	u.codec, u.decoder, u.display = ui.NewSignal(""), ui.NewSignal(""), ui.NewSignal("")
+	u.buffer = ui.NewSignal("")
 	u.vsync, u.framePacing, u.overlay, u.muteBlur, u.awake = ui.NewSignal(false), ui.NewSignal(false), ui.NewSignal(false), ui.NewSignal(false), ui.NewSignal(false)
 	ui.Watch(u.theme.Get, func(t, prev int) {
 		if t == prev {
@@ -103,6 +106,7 @@ func (u *coviewUI) loadPlayback(p Playback) {
 	u.codec.Set(labelOf(optCodec, p.Codec))
 	u.decoder.Set(labelOf(optDecoder, p.Decoder))
 	u.display.Set(labelOf(optDisplay, p.DisplayMode))
+	u.buffer.Set(labelOf(optBuffer, strconv.Itoa(p.BufferMs)))
 	u.vsync.Set(p.VSync)
 	u.framePacing.Set(p.FramePacing)
 	u.overlay.Set(p.Overlay)
@@ -117,10 +121,11 @@ func (u *coviewUI) formPlayback() Playback {
 	}
 	fps, _ := strconv.Atoi(valueOf(optFPS, u.fps.Get()))
 	mbps, _ := strconv.Atoi(valueOf(optBitrate, u.bitrate.Get()))
+	bufferMs, _ := strconv.Atoi(valueOf(optBuffer, u.buffer.Get()))
 	return Playback{Resolution: valueOf(optResolution, u.res.Get()), FPS: fps, BitrateMbps: mbps,
 		DisplayMode: valueOf(optDisplay, u.display.Get()), Codec: valueOf(optCodec, u.codec.Get()), Decoder: valueOf(optDecoder, u.decoder.Get()),
 		VSync: u.vsync.Get(), FramePacing: u.framePacing.Get(), Overlay: u.overlay.Get(), MuteOnBlur: u.muteBlur.Get(), KeepAwake: u.awake.Get(),
-		Embed: u.loaded.Embed}
+		Embed: u.loaded.Embed, BufferMs: bufferMs}
 }
 
 // setPage is a category of the settings window: its place in the directory on the left, and its
@@ -168,6 +173,8 @@ func (u *coviewUI) settingsPages() []setPage {
 					setRow("垂直同步", "防止画面撕裂，延迟略高", toggle(u.vsync, "垂直同步"))
 					rule()
 					setRow("帧平滑", "画面更顺，延迟略高", toggle(u.framePacing, "帧平滑"))
+					rule()
+					pickRow("播放缓冲", "网络不稳时画面更顺，画面和声音都会晚这么久", u.buffer, optBuffer)
 					rule()
 					setRow("显示性能信息", "在画面上叠加帧率和延迟", toggle(u.overlay, "显示性能信息"))
 					rule()

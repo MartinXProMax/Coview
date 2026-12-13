@@ -158,6 +158,7 @@ func startViewer(dataDir string, id Identity, addr, sharerCert string, pb Playba
 		"COVIEW_SERVER_CERT="+serverCert,
 		"COVIEW_VOLUME_FILE="+volumeFile(dataDir),
 	)
+	cmd.Env = append(cmd.Env, pb.env()...)
 	if pb.Embed {
 		cmd.Env = append(cmd.Env, "COVIEW_EMBED=1") // Moonlight opens its window hidden; placeViewer shows it
 	}
